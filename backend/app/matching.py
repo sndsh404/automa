@@ -16,9 +16,9 @@ import docx
 from . import answers, db, github, profile as profile_mod
 
 # fixed by you, never learned from swipes: crowded postings always sink
-FIXED = {"crowded", "screen_miss", "screen_ok"}
+FIXED = {"crowded", "screen_miss", "screen_ok", "early_career"}
 DISPLAY_ONLY = {"warm", "upperclass_only", "upperclass_preferred", "later_grad", "tier", "priority", "pref_rank",
-                "applicants"}  # card labels, never scored or learned
+                "applicants", "est_applicants", "applicants_known", "age_days", "startup"}  # card labels, never scored or learned
 INITIAL_WEIGHTS = {
     "bias": -5.2,
     "role_fit": 3.0,       # what the title says the job is (ML / research / SWE / neuro ...)
@@ -41,7 +41,12 @@ INITIAL_WEIGHTS = {
     "connection": 2.0,     # a company with a direct line from your school (profile preferences.connections)
     "near_school": 0.3,    # minutes from you (profile preferences.near_school): a small nudge only
     "pref": 1.5,           # how high the role sits on your list (biosignal > audio/DSP > medtech > imaging > neuro > ...)
+    "early_career": 1.0,   # run by an early-career / university-recruiting team: students compete only with students
 }
+# A posting from a formal early-career program (Sierra's "Early Career" department, "University Recruiting"):
+# a recruiting team reads it against other students, not against engineers with years of experience.
+EARLY_CAREER = re.compile(r"\b(early[- ]careers?|early[- ]talent|emerging talent|university (?:recruiting|recruitment|"
+                          r"programs?|relations|talent|hiring)|campus (?:recruiting|recruitment|hiring|programs?))\b", re.I)
 # Commutable from you: small local companies favor candidates who can be on site.
 @functools.lru_cache(maxsize=4)
 def _near_re(cities: tuple[str, ...]) -> re.Pattern | None:
@@ -528,43 +533,79 @@ def _applicants(job: dict) -> int | None:
     return applicants(live) if live else applicants(job.get("description", ""))
 
 
-def crowded(job: dict, company_posts: int, lc: float, rank: float = 14) -> float:
-    """0..1: how crowded the posting likely is. Big names and their catch-all postings, lots of LinkedIn
-    applicants, or a mid-size company found on the big intern lists. Hurts the score hard (weight -3)."""
+# Where most intern applicants live or look: a posting only in a smaller city draws far fewer.
+HUBS = re.compile(r"\b(san francisco|bay area|new york|nyc|seattle|boston|austin|los angeles|chicago|mountain view|"
+                  r"palo alto|sunnyvale|san jose|menlo park|redmond|cambridge)\b", re.I)
+REMOTE = re.compile(r"\bremote\b", re.I)
+# Competition bands on the (real or estimated) applicant count: your #2 priority after "posted this week".
+BANDS = ((10, "god", "under 10 applicants"), (20, "gold", "under 20 applicants"), (40, "low", "under 40 applicants"),
+         (75, "ok", "under 75 applicants"), (10 ** 9, "crowded", "75+ applicants"))
+
+
+def posted_days(job: dict) -> float:
+    """Days since the board says it was posted (else since automa first saw it)."""
+    t = job.get("date_posted") or job.get("first_seen") or 0
+    return max((time.time() - t) / 86400, 0) if t else 30.0
+
+
+def startup(job: dict, company_posts: int) -> bool:
+    return job["source"] == "yc" or bool(STARTUP.search(job.get("description") or "")) or (
+        job["source"] in ("ashby", "lever") and company_posts <= 5 and not BIG_NAMES.match(job["company"].strip()))
+
+
+def est_applicants(job: dict, company_posts: int, rank: float = 14) -> tuple[int, bool]:
+    """(applicants, known). LinkedIn's count when there is one; otherwise a guess from who the company is, where
+    the posting is listed, the kind of role, the location and how long it has been up. A big name's team role in
+    a smaller city can still be a quiet posting; a startup's generic AI role on the big lists after a month is not."""
     n = _applicants(job)
-    c = 1.0 if n is not None and n >= 200 else 0.6 if n is not None and n >= 75 else 0.0
+    if n is not None:
+        return n, True
+    title, big = job.get("title", ""), BIG_NAMES.match(job["company"].strip())
+    if big:
+        base = 150 if team_specific(title) else 400
+    elif job["source"] == "yc":
+        base = 20
+    else:
+        base = 120 if company_posts > 20 else 70 if company_posts > 5 else 35
+        if startup(job, company_posts):
+            base *= 0.7
+    if job["source"] in BIG_LISTS:
+        base *= 1.5  # listed where every intern applicant looks
+    if GENERIC_AI.search(title) and rank > SIGNALS_RANK and _distinct(P_SIGNALS_D, job.get("description") or "") < 3:
+        base *= 1.4  # anyone with a RAG demo applies
+    locs = " ".join(job.get("locations") or [])
+    if REMOTE.search(locs):
+        base *= 1.5
+    elif locs and not HUBS.search(locs):
+        base *= 0.6
+    # most applicants arrive in the first two weeks: a day-old posting has a fraction of its eventual crowd
+    # (on the big lists the crowd arrives within days: Simplify / LinkedIn subscribers apply the first morning)
+    d = posted_days(job)
+    growth = min(1.0, 0.4 + d / 5) if job["source"] in BIG_LISTS else min(1.0, 0.15 + d / 10)
+    return max(1, round(base * growth)), False
+
+
+def band(n: int) -> tuple[str, str]:
+    return next((k, label) for lim, k, label in BANDS if n < lim)
+
+
+def crowded(job: dict, company_posts: int, lc: float = 0, rank: float = 14) -> float:
+    """0..1 from the real or estimated applicant count. Hurts the score hard (weight -3)."""
+    n, _ = est_applicants(job, company_posts, rank)
+    c = 1.0 if n >= 200 else 0.6 if n >= 75 else 0.3 if n >= 40 else 0.0
     if rank <= FOCUS_LAST:  # your lanes: a crowd of generic applicants, and you're the specialist (even at 200+)
         c = min(c, 0.3)
-    if BIG_NAMES.match(job["company"].strip()):
-        c = max(c, 0.6 if team_specific(job.get("title", "")) else 1.0)
-    elif job["source"] in BIG_LISTS and company_posts > 5:
-        c = max(c, 0.5)
-    # generic AI (LLM, GenAI, agents, "AI engineer"): the crowd, unless the work is health, signals or robotics
-    if GENERIC_AI.search(job.get("title", "")) and rank > SIGNALS_RANK \
-            and _distinct(P_SIGNALS_D, job.get("description") or "") < 3:
-        c = max(c, 0.6)
-    if n is not None and n < 25:
-        c = min(c, 0.3)  # few applicants so far, whatever the name
-    return round(max(c, 0.5 * (1 - lc)) if lc < 0.3 else c, 2)
+    return c
+
+
+def early_career(job: dict) -> bool:
+    return bool(EARLY_CAREER.search(f'{job.get("title", "")} {job.get("category", "")} {job.get("description") or ""}'))
 
 
 def low_competition(job: dict, company_posts: int, rank: float = 14) -> float:
-    """0..1: how much less crowded this posting likely is than a typical big-name intern role."""
-    if BIG_NAMES.match(job["company"].strip()):
-        return 0.0
-    startup = bool(STARTUP.search(job.get("description", ""))) or (
-        job["source"] in ("ashby", "lever") and company_posts <= 5)
-    hidden = job["source"] not in BIG_LISTS
-    small = company_posts <= 3
-    lc = 0.5 * startup + 0.3 * hidden + 0.2 * small
-    # LinkedIn says how many already applied: the most direct competition signal there is
-    n = _applicants(job)
-    if n is not None:
-        lc = lc + 0.3 if n < 25 else lc + 0.1 if n < 75 else 0.0 if n >= 200 and rank > FOCUS_LAST else lc
-    if job["source"] == "yc":
-        startup = True
-        lc = max(lc, 0.8)  # YC Work at a Startup: small teams, few applicants
-    return round(min(lc, 1.0), 2)
+    """0..1: under 10 applicants (god tier) 1.0, under 20 (gold) 0.85, under 40 0.6, under 75 0.3, else 0."""
+    n, _ = est_applicants(job, company_posts, rank)
+    return 1.0 if n < 10 else 0.85 if n < 20 else 0.6 if n < 40 else 0.3 if n < 75 else 0.0
 
 
 # ---------- focus: tiers, one company at a time, no duplicate roles ----------
@@ -645,23 +686,23 @@ def age_label(job: dict) -> str:
     hours = (time.time() - (job.get("date_posted") or seen)) / 3600
     if not seen or hours > config.FRESH_HOURS or time.time() - seen > config.FRESH_HOURS * 3600:
         return ""
-    return f"Posted {max(int(hours), 1)}h ago: apply today, early applicants get read first"
+    when = f"{max(int(hours), 1)}h" if hours < 48 else f"{int(hours // 24)} days"
+    return f"Posted {when} ago: apply today, early applicants get read first"
 
 
 def priority(feat: dict, job: dict) -> float:
-    """Sort key, lower first: the tier, and within it neuro / mind roles ahead of everything else."""
-    # your network (past offers / interviews, school ties) > mind / neuro > near school > the rest
-    # (a connection counts only for roles on your track: a STEM instructor role yes, a pharmacy intern no)
-    # within a tier, your role list decides: biosignal (1) ... other CS (14), off the list (15) last
-    network = feat.get("connection") and feat.get("role_fit", 0) >= 0.55
+    """Sort key, lower first. Your order (Dec 2026): 1. posted in the last week, 2. few applicants (under 10 god
+    tier, under 20 gold; estimated when LinkedIn has no count), 3. an early-career program, 4. a startup / small
+    team. Your role list (biosignal ... other CS) only breaks ties. A network connection on your track still
+    comes first (under 1)."""
     rank = feat.get("pref_rank", OTHER)
-    if network:
+    if feat.get("connection") and feat.get("role_fit", 0) >= 0.55:
         return 0.8 + 0.1 * (rank - 1) / (OTHER - 1)
-    # half a step per tier, up to 0.9 for the list: AI+neuro at a mid-size company (1.5) comes before software
-    # engineering at a local startup; off the list sinks below everything
-    t = feat.get("tier") or tier(feat, job)
-    return (1 + 0.5 * (t - 1) + 0.9 * (rank - 1) / (OTHER - 1) + (0.6 if rank >= OFF else 0)
-            - (0.03 if feat.get("near_school") else 0))
+    age = feat.get("age_days", 30)
+    comp = {"god": 0, "gold": 0.15, "low": 0.3, "ok": 0.45, "crowded": 0.6}[band(feat.get("est_applicants", 999))[0]]
+    return round(1 + (0 if age <= 7 else 0.8) + comp + (0 if feat.get("early_career") else 0.12)
+                 + (0 if feat.get("startup") else 0.08)
+                 + 0.1 * (min(rank, OTHER) - 1) / (OTHER - 1) + (0.3 if rank >= OFF else 0), 3)
 
 
 def focus_track(feat: dict) -> bool:
@@ -782,6 +823,7 @@ def features(job: dict, prof: dict, skills: set[str] | None = None) -> dict | No
         "neuro_company": 1.0 if neuro_desc else 0.0,
         "category": CATEGORY.get(job.get("category", "").lower(), 0.5),
         "underclass": 1.0 if (UNDERCLASS_TITLE.search(title) or UNDERCLASS.search(desc)) else 0.0,
+        "early_career": 1.0 if early_career(job) else 0.0,
         "location": 1.0 if (not locs or any(l in locs for l in pref_locs)) else 0.4,
         "fresh": math.exp(-max(age_days, 0) / 10),
         "research": 1.0 if RESEARCH.search(title) else 0.0,
@@ -796,6 +838,10 @@ def features(job: dict, prof: dict, skills: set[str] | None = None) -> dict | No
         "pref": max(0.0, 1 - (rank - 1) / (OTHER - 1)) if rank < OFF else 0.0,
         "pref_rank": rank,
         "applicants": -1 if (apps := _applicants(job)) is None else apps,  # LinkedIn, -1 unknown
+        "est_applicants": (est := est_applicants(job, job.get("_company_posts", 99), rank))[0],
+        "applicants_known": 1.0 if est[1] else 0.0,
+        "age_days": round(posted_days(job), 1),
+        "startup": 1.0 if startup(job, job.get("_company_posts", 99)) else 0.0,
         # shown on the card, not scored: you decide whether to apply as a junior
         "upperclass_only": 1.0 if upper == "only" else 0.0,
         "upperclass_preferred": 1.0 if upper == "preferred" else 0.0,
@@ -919,6 +965,8 @@ def reasons(feat: dict, job: dict) -> list[str]:
         r.append("Role is outside your core track")
     if feat["underclass"]:
         r.append("Built for sophomores / underclassmen")
+    if feat.get("early_career"):
+        r.append("Early-career program: read against other students (prioritized)")
     if feat["skills"] >= 0.5:
         r.append("Strong skill overlap with your resume")
     elif feat["skills"] > 0:
@@ -927,7 +975,10 @@ def reasons(feat: dict, job: dict) -> list[str]:
         r.append("Research / fellowship track")
     if feat["term_fit"] >= 0.85:
         r.append("Right term (Summer 2027)")
-    if feat["fresh"] > 0.6:
+    if "age_days" in feat:
+        d = feat["age_days"]
+        r.insert(0, f"Posted {'today' if d < 1 else f'{d:.0f} days ago'}" + (" (this week: top priority)" if d <= 7 else ""))
+    elif feat["fresh"] > 0.6:
         r.append("Posted in the last few days")
     if feat["sponsor_risk"]:
         r.append("Caution: says no sponsorship (CPT may still be fine, verify)")
@@ -946,10 +997,14 @@ def reasons(feat: dict, job: dict) -> list[str]:
         n = feat["applicants"]
         r.append(f"LinkedIn: {'over 200' if n >= 200 else n} applicants already"
                  + (" (your lane, so it stays up: lead with your matching project)" if (rank or 99) <= FOCUS_LAST else ""))
-    if feat.get("crowded", 0) >= 0.6:
-        r.append("Crowded: big name, catch-all or generic-AI posting, or many applicants (score lowered)")
-    if feat.get("low_competition", 0) >= 0.5:
-        r.append("Less competition: startup / not on the big intern lists")
+    if "est_applicants" in feat:
+        n, (b, label) = feat["est_applicants"], band(feat["est_applicants"])
+        tag = {"god": "God tier: ", "gold": "Gold tier: "}.get(b, "Crowded: " if b == "crowded" else "")
+        r.insert(1 if "age_days" in feat else 0,
+                 f"{tag}{n} applicants" + ("" if feat.get("applicants_known") else
+                                           f" (estimate: {label}, from the company, listing, location and age)"))
+    if feat.get("startup"):
+        r.append("Startup / small team")
     if feat.get("warm"):
         c = connection(job, profile_mod.load()) or {}
         r.append(f'Your school: {c.get("why", "people from your school got in here")}'

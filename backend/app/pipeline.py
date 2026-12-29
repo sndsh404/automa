@@ -241,7 +241,7 @@ def autopilot() -> int:
             "(score>=? OR (json_extract(features, '$.priority') < 1 AND score>=45) "
             "OR (json_extract(features, '$.pref_rank') <= 4 AND score>=?)) "
             "AND COALESCE(json_extract(features, '$.pref_rank'), 14) <= 14 "  # matching.OTHER: on your list
-            # postings from the last 48 h get today's drafts first
+            # postings from the last week get today's drafts first
             f"ORDER BY {matching.fresh_sql()} DESC, "
             "COALESCE(json_extract(features, '$.priority'), json_extract(features, '$.tier'), 3), score DESC",
             (config.AUTOPILOT_MIN_SCORE, config.AUTOPILOT_LANE_MIN_SCORE)).fetchall()
@@ -343,7 +343,7 @@ def discover_and_rank() -> dict:
     if new:
         names = ", ".join(r["company"] for r in new[:3]) + (f" +{len(new) - 3}" if len(new) > 3 else "")
         notify.send(f"Just posted: {len(new)} match{'es' if len(new) > 1 else ''}",
-                    f"{names}. Posted in the last 48h: apply today while early applicants get read.",
+                    f"{names}. Posted this week: apply today while early applicants get read.",
                     {"tab": "swipe"}, urgent=True)
         db.kv_set("fresh_alerted", (list(alerted) + [r["id"] for r in new])[-2000:])
     elif fresh:

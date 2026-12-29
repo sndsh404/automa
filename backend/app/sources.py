@@ -62,9 +62,10 @@ def upsert(job: dict) -> bool:
         if exists:
             c.execute(
                 "UPDATE jobs SET active=?, description=CASE WHEN ?<>'' THEN ? ELSE description END, "
-                "sponsorship=?, deadline=? WHERE id=?",
+                "sponsorship=?, deadline=?, date_posted=CASE WHEN ? THEN ? ELSE date_posted END WHERE id=?",
                 (int(job.get("active", True)), job.get("description", ""), job.get("description", ""),
-                 job.get("sponsorship", ""), job.get("deadline", ""), job["id"]),
+                 job.get("sponsorship", ""), job.get("deadline", ""),
+                 int(bool(job.get("date_real"))), int(job.get("date_posted", 0)), job["id"]),
             )
             return False
         c.execute(
@@ -132,22 +133,37 @@ def parse_readme_table(source: str, md: str) -> list[dict]:
     return out
 
 
+def _epoch(iso: str | None) -> int:
+    """'2026-12-20T13:53:38-05:00' -> unix seconds; 0 when missing or unreadable."""
+    from datetime import datetime
+    try:
+        return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()) if iso else 0
+    except ValueError:
+        return 0
+
+
 def fetch_ats(client: httpx.Client, ats: str, token: str, company: str, interns_only: bool = True) -> list[dict]:
     out = []
     if ats == "greenhouse":
         data = client.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true").json()
         for j in data.get("jobs", []):
             out.append({"native": str(j["id"]), "title": j["title"], "url": j["absolute_url"],
-                        "loc": (j.get("location") or {}).get("name", ""), "desc": j.get("content", "")})
+                        "loc": (j.get("location") or {}).get("name", ""), "desc": j.get("content", ""),
+                        "dept": ", ".join(d.get("name", "") for d in j.get("departments") or []),
+                        "posted": _epoch(j.get("first_published") or j.get("updated_at"))})
     elif ats == "lever":
         for j in client.get(f"https://api.lever.co/v0/postings/{token}?mode=json").json():
             out.append({"native": j["id"], "title": j["text"], "url": j["hostedUrl"],
-                        "loc": j.get("categories", {}).get("location", ""), "desc": j.get("descriptionPlain", "")})
+                        "loc": j.get("categories", {}).get("location", ""), "desc": j.get("descriptionPlain", ""),
+                        "dept": ", ".join(filter(None, (j.get("categories", {}).get(k) for k in ("department", "team")))),
+                        "posted": int(j["createdAt"] / 1000) if j.get("createdAt") else 0})
     elif ats == "ashby":
         data = client.get(f"https://api.ashbyhq.com/posting-api/job-board/{token}").json()
         for j in data.get("jobs", []):
             out.append({"native": j["id"], "title": j["title"], "url": j.get("applyUrl") or j["jobUrl"],
-                        "loc": j.get("location", ""), "desc": j.get("descriptionPlain", "")})
+                        "loc": j.get("location", ""), "desc": j.get("descriptionPlain", ""),
+                        "dept": ", ".join(filter(None, (j.get("department"), j.get("team")))),
+                        "posted": _epoch(j.get("publishedAt"))})
     if out:  # an empty answer may be a hiccup: never read it as "everything closed"
         LIVE_POSTINGS[(ats, token.lower())] = {str(j["native"]).lower() for j in out}
     jobs = []
@@ -157,7 +173,10 @@ def fetch_ats(client: httpx.Client, ats: str, token: str, company: str, interns_
         jobs.append({
             "id": _id(ats, f"{token}:{j['native']}"), "source": ats, "company": company, "title": j["title"],
             "url": j["url"], "locations": [j["loc"]] if j["loc"] else [],
-            "description": _text(j["desc"])[:20000], "date_posted": int(time.time()),
+            # the department ("Early Career", "University Recruiting") is often the only sign of a student program
+            "description": ((f"Department: {j['dept']}. " if j.get("dept") else "") + _text(j["desc"]))[:20000],
+            # the board's own publish date: "posted this week" is your first priority, so never the day we found it
+            "date_posted": j.get("posted") or int(time.time()), "date_real": bool(j.get("posted")),
             "active": True,
         })
     return jobs

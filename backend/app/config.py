@@ -25,7 +25,7 @@ AUTOPILOT_MIN_SCORE = float(os.getenv("AUTOMA_AUTOPILOT_MIN_SCORE", "70"))
 AUTOPILOT_LANE_MIN_SCORE = float(os.getenv("AUTOMA_AUTOPILOT_LANE_MIN_SCORE", "35"))
 # Postings this new go first in the deck and in autopilot, with a phone alert: the first applicants get read,
 # the ones 40 days later mostly don't (your median was 41 days after posting, Nov-Dec 2026)
-FRESH_HOURS = float(os.getenv("AUTOMA_FRESH_HOURS", "48"))
+FRESH_HOURS = float(os.getenv("AUTOMA_FRESH_HOURS", "168"))  # a week: posted this week is priority #1
 AUTOPILOT_MAX_TIER = int(os.getenv("AUTOMA_AUTOPILOT_MAX_TIER", "2"))  # 1 focus, 2 smaller cos, 3 big names (star only)
 # Companies with no per-company cap: apply to every role there that fits (your dream company)
 UNCAPPED = {c.strip().lower() for c in os.getenv("AUTOMA_UNCAPPED", "neuralink").split(",") if c.strip()}

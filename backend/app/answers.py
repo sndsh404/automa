@@ -116,6 +116,9 @@ _GRAD = r"(?:graduat\w*|class of|grad)(?:\s+date)?"
 GRAD_UNTIL = re.compile(rf"{_GRAD}\s+(?:no later than|by|before|prior to|on or before)\s+{_MY}", re.I)
 GRAD_FROM = re.compile(rf"{_GRAD}\s+(?:after|no earlier than|on or after)\s+{_MY}", re.I)
 GRAD_BETWEEN = re.compile(rf"{_GRAD}\s+(?:between|from)\s+{_MY}\s*(?:and|to|through|-|–)\s*{_MY}", re.I)
+# "graduating December 2027 - June 2028", "Graduating in Dec 2027 – July 2029": a range with no "between"
+# (read as just "December 2027" before, which hid Sierra's agent internships). \ufffd: a dash lost to encoding.
+GRAD_RANGE = re.compile(rf"{_GRAD}\s+(?:in\s+)?{_MY}\s*(?:-|\u2013|\u2014|\ufffd|to|through|until)\s*{_MY}", re.I)
 GRAD_OR_LATER = re.compile(rf"{_GRAD}\s+(?:in\s+)?{_MY}\s+or\s+(later|after|earlier|before|sooner)", re.I)
 GRAD_IN = re.compile(rf"{_GRAD}\s+(?:in|of|:)?\s*{_MY}(?:\s*(?:or|/|,|and)\s*{_MY})?", re.I)
 
@@ -130,7 +133,7 @@ def grad_fit(description: str, prof: dict | None = None) -> str | None:
     edu = (prof or profile_mod.load())["education"]
     options = [edu["graduation"]] + [o for o in edu.get("graduation_options", []) if o != edu["graduation"]]
     lo, hi, years = (0, 0), (9999, 12), None
-    for m in GRAD_BETWEEN.finditer(description or ""):
+    for m in [*GRAD_BETWEEN.finditer(description or ""), *GRAD_RANGE.finditer(description or "")]:
         lo, hi = max(lo, _ym(m[1], m[2], False)), min(hi, _ym(m[3], m[4], True))
     for m in GRAD_UNTIL.finditer(description or ""):
         hi = min(hi, _ym(m[1], m[2], True))

@@ -111,7 +111,7 @@ def feed(limit: int = 20, min_score: float = 0):
         # lanes still lead, but a 97 ML role no longer waits behind every 61 in a lane (priority-first ordering put
         # the whole top of the deck in the 60s-70s). One card per role (the same role is often posted per city).
         # A strong match (85+) at a company that isn't a crowded big name skips the penalty, wherever it is.
-        # Good matches posted in the last 48 h come first: applying in the first days is what gets read.
+        # Good matches posted in the last week come first: applying in the first days is what gets read.
         rows = c.execute("SELECT *, MAX(score) FROM jobs WHERE swipe='' AND active=1 AND score>=? "
                          f"GROUP BY company, title ORDER BY ({matching.fresh_sql()} AND {matching.good_sql()}) DESC, "
                          "(score >= 60 OR json_extract(features, '$.priority') < 1) DESC, "
