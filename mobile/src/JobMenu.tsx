@@ -101,7 +101,7 @@ const Row = ({ label, hint, onPress, danger }: { label: string; hint: string; on
 const s = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)' },
   sheet: {
-    backgroundColor: c.card, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, padding: 18,
+    backgroundColor: c.sheet, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, padding: 18,
     paddingBottom: 30, gap: 8, borderWidth: 1, borderColor: c.border,
   },
   grab: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border, marginBottom: 6 },

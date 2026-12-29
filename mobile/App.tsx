@@ -1,9 +1,10 @@
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { loadSettings } from './src/api';
+import Aurora from './src/Aurora';
 import { registerForPush } from './src/push';
 import BrowserScreen, { BrowseTarget } from './src/screens/BrowserScreen';
 import IdeasScreen from './src/screens/IdeasScreen';
@@ -15,7 +16,7 @@ import ProfileScreen from './src/screens/ProfileScreen';
 import ReviewScreen from './src/screens/ReviewScreen';
 import SwipeScreen from './src/screens/SwipeScreen';
 import TrackerScreen from './src/screens/TrackerScreen';
-import { c, radius } from './src/theme';
+import { c, glass, radius } from './src/theme';
 
 type Tab = 'swipe' | 'inbox' | 'tracker' | 'people' | 'profile';
 const TABS: { key: Tab; label: string; icon: string }[] = [
@@ -37,7 +38,6 @@ export default function App() {
 function Shell() {
   // Android draws apps edge-to-edge (behind the status and navigation bars), so pad by the real insets.
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
   const [tab, setTab] = useState<Tab>('swipe');
   const [ready, setReady] = useState(false);
   const [inboxCount, setInboxCount] = useState(0);
@@ -90,27 +90,22 @@ function Shell() {
   if (!ready) return <View style={s.root} />;
   return (
     <View style={[s.root, { paddingTop: insets.top + 4 }]}>
+      <Aurora />
       <StatusBar style="light" />
       {/* the browser covers the app instead of replacing it, so the tabs underneath keep their scroll position */}
       {browsing && (
         <View style={[StyleSheet.absoluteFill, s.root, { zIndex: 10, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+          <Aurora />
           <BrowserScreen target={browsing} onClose={() => { setBrowsing(null); bump(); }} />
         </View>
       )}
       <View style={s.header}>
-        <View style={s.logo}><Text style={s.logoText}>a</Text></View>
-        {/* the wordmark gives way first, so the three buttons always fit (and stay tappable) on narrow phones */}
-        {width >= 400 && <Text style={s.brand} numberOfLines={1}>automa</Text>}
+        <Image source={require('./assets/logo.png')} style={s.logo} />
+        <Text style={s.brand} numberOfLines={1}>automa</Text>
         <View style={s.headBtns}>
-          <Pressable style={s.oppsBtn} onPress={() => setIdeas(true)} hitSlop={4}>
-            <Text style={s.oppsText} numberOfLines={1}>💡 Ideas</Text>
-          </Pressable>
-          <Pressable style={s.oppsBtn} onPress={() => setCityEvents(true)} hitSlop={4}>
-            <Text style={s.oppsText} numberOfLines={1}>📅 Events</Text>
-          </Pressable>
-          <Pressable style={s.oppsBtn} onPress={() => setOpps(true)} hitSlop={4}>
-            <Text style={s.oppsText} numberOfLines={1}>🎓 Grants</Text>
-          </Pressable>
+          <HeadBtn icon="💡" label="Ideas" onPress={() => setIdeas(true)} />
+          <HeadBtn icon="📅" label="Events" onPress={() => setCityEvents(true)} />
+          <HeadBtn icon="🎓" label="Grants" onPress={() => setOpps(true)} />
         </View>
       </View>
       {opps && <OpportunitiesScreen onClose={() => setOpps(false)} />}
@@ -149,30 +144,39 @@ function Shell() {
   );
 }
 
+/** A round glass button in the header: icon on top, a small label under it. */
+const HeadBtn = ({ icon, label, onPress }: { icon: string; label: string; onPress: () => void }) => (
+  <Pressable onPress={onPress} hitSlop={4} accessibilityLabel={label}
+    style={({ pressed }) => [s.headBtn, pressed && { opacity: 0.7, transform: [{ scale: 0.94 }] }]}>
+    <Text style={s.headIcon}>{icon}</Text>
+    <Text style={s.headLabel} numberOfLines={1}>{label}</Text>
+  </Pressable>
+);
+
 const Pane = ({ show, seen, children }: { show: boolean; seen: boolean; children: React.ReactNode }) =>
   seen ? <View style={[{ flex: 1 }, !show && { display: 'none' }]}>{children}</View> : null;
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: c.bg },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 },
-  headBtns: { flexDirection: 'row', gap: 6, marginLeft: 'auto', flexShrink: 0 },
-  logo: { width: 30, height: 30, borderRadius: 9, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
-  logoText: { color: '#0B0B12', fontSize: 18, fontWeight: '900', marginTop: -2 },
-  brand: { color: c.text, fontSize: 22, fontWeight: '800', letterSpacing: -0.6, flexShrink: 1 },
-  oppsBtn: { backgroundColor: c.tealSoft, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 6 },
-  oppsText: { color: c.teal, fontSize: 12, fontWeight: '800' },
-  tabWrap: { paddingHorizontal: 14, paddingTop: 6, backgroundColor: c.bg },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 12 },
+  headBtns: { flexDirection: 'row', gap: 8, marginLeft: 'auto', flexShrink: 0 },
+  logo: { width: 34, height: 34, borderRadius: 10 },
+  brand: { color: c.text, fontSize: 22, fontWeight: '800', letterSpacing: -0.7, flexShrink: 1 },
+  headBtn: { ...glass, width: 54, height: 50, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  headIcon: { fontSize: 17 },
+  headLabel: { color: c.dim, fontSize: 9.5, fontWeight: '700', marginTop: 2 },
+  tabWrap: { paddingHorizontal: 16, paddingTop: 8 },
   tabs: {
-    flexDirection: 'row', backgroundColor: c.card, borderRadius: radius.xl, padding: 6,
-    borderWidth: 1, borderColor: c.border,
+    ...glass, flexDirection: 'row', backgroundColor: 'rgba(18,20,34,0.72)', borderRadius: radius.xl, padding: 6,
+    shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 20, shadowOffset: { width: 0, height: 8 }, elevation: 10,
   },
   tab: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: radius.lg },
-  tabOn: { backgroundColor: c.accentSoft },
+  tabOn: { backgroundColor: 'rgba(255,255,255,0.10)', borderWidth: 1, borderColor: c.border, borderTopColor: c.edge },
   icon: { color: c.dim, fontSize: 18, textAlign: 'center' },
   tabLabel: { color: c.dim, fontSize: 11, marginTop: 2, fontWeight: '600' },
   badge: {
     position: 'absolute', top: -6, right: -14, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4,
-    backgroundColor: c.bad, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: c.bad, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#141626',
   },
   badgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
 });

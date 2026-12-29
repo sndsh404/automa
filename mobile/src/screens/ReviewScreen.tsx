@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, Draft, DraftField, fileUrl } from '../api';
 import JobMenu, { MenuJob } from '../JobMenu';
 import { c, scoreColor } from '../theme';
+import Aurora from '../Aurora';
 import type { BrowseTarget } from './BrowserScreen';
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -324,6 +325,7 @@ function FormPreview({ visible, jobId, company, fields, values, onChange, onClos
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <Aurora />
         <View style={[s.modalHead, { paddingTop: insets.top + 12 }]}>
           <View style={{ flex: 1 }}>
             <Text style={s.h}>{company} application</Text>

@@ -6,6 +6,7 @@ import {
 import { api, Critique, Idea, IdeaJob, IdeaKind } from '../api';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { c, radius } from '../theme';
+import Aurora from '../Aurora';
 
 const KINDS: { key: IdeaKind | ''; label: string }[] = [
   { key: 'learn', label: 'Learn' }, { key: 'research', label: 'Research' }, { key: 'github', label: 'GitHub' },
@@ -168,6 +169,7 @@ export default function IdeasScreen({ onClose }: { onClose: () => void }) {
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: c.bg }}>
+        <Aurora />
         <View style={[s.head, { paddingTop: insets.top + 12 }]}>
           <View style={{ flex: 1 }}>
             <Text style={s.h}>Ideas</Text>
@@ -401,7 +403,7 @@ function AddIdea({ kind, onClose, onAdded }: { kind: IdeaKind; onClose: () => vo
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={s.dim}>
-        <View style={[s.card, { margin: 20 }]}>
+        <View style={[s.card, { margin: 20, backgroundColor: c.sheet }]}>
           <Text style={s.h}>Add your idea</Text>
           <View style={s.row}>
             {(['learn', 'research', 'github', 'hackathon', 'startup'] as IdeaKind[]).map((x) => (

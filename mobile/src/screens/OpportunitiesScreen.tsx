@@ -6,6 +6,7 @@ import {
 import { api, Opportunity } from '../api';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { c, radius } from '../theme';
+import Aurora from '../Aurora';
 
 const KINDS: { key: string; label: string }[] = [
   { key: '', label: 'All' },
@@ -74,6 +75,7 @@ export default function OpportunitiesScreen({ onClose }: { onClose: () => void }
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: c.bg }}>
+        <Aurora />
         <View style={[s.head, { paddingTop: insets.top + 12 }]}>
           <View style={{ flex: 1 }}>
             <Text style={s.h}>Fellowships & grants</Text>
@@ -208,7 +210,7 @@ function AddLink({ onClose, onAdded }: { onClose: () => void; onAdded: (msg: str
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={s.dim}>
-        <View style={[s.card, { margin: 20 }]}>
+        <View style={[s.card, { margin: 20, backgroundColor: c.sheet }]}>
           <Text style={s.h}>Add a program by link</Text>
           <TextInput style={s.input} value={url} onChangeText={setUrl} placeholder="https://…" placeholderTextColor={c.dim}
             autoCapitalize="none" autoCorrect={false} keyboardType="url" autoFocus />
