@@ -6,7 +6,7 @@ import {
 import { api, Opportunity } from '../api';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { c, radius } from '../theme';
-import Aurora from '../Aurora';
+import { Backdrop } from '../Aurora';
 
 const KINDS: { key: string; label: string }[] = [
   { key: '', label: 'All' },
@@ -74,8 +74,7 @@ export default function OpportunitiesScreen({ onClose }: { onClose: () => void }
 
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: c.bg }}>
-        <Aurora />
+      <Backdrop>
         <View style={[s.head, { paddingTop: insets.top + 12 }]}>
           <View style={{ flex: 1 }}>
             <Text style={s.h}>Fellowships & grants</Text>
@@ -131,7 +130,7 @@ export default function OpportunitiesScreen({ onClose }: { onClose: () => void }
           )}
         />
         {adding && <AddLink onClose={() => setAdding(false)} onAdded={(m) => { setAdding(false); setMsg(m); setView('saved'); }} />}
-      </View>
+      </Backdrop>
     </Modal>
   );
 }

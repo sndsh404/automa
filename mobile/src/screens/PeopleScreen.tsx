@@ -7,7 +7,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, Person, PeopleStats, PeopleView } from '../api';
 import { avatarColor, c, radius } from '../theme';
-import Aurora from '../Aurora';
+import { Backdrop } from '../Aurora';
 
 const VIEWS: { key: PeopleView; label: string }[] = [
   { key: 'top', label: 'Best picks' },
@@ -257,8 +257,8 @@ function MessageSheet({ p, onClose, onSent }: { p: Person; onClose: () => void; 
   const first = p.degree === 1;
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <Aurora />
+      <Backdrop>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={[s.sheetHead, { paddingTop: insets.top + 12 }]}>
           <View style={{ flex: 1 }}>
             <Text style={s.h}>{p.name}</Text>
@@ -296,6 +296,7 @@ function MessageSheet({ p, onClose, onSent }: { p: Person; onClose: () => void; 
           </ScrollView>
         )}
       </KeyboardAvoidingView>
+      </Backdrop>
     </Modal>
   );
 }

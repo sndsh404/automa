@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { loadSettings } from './src/api';
-import Aurora from './src/Aurora';
+import { Backdrop, GlassFill } from './src/Aurora';
 import { registerForPush } from './src/push';
 import BrowserScreen, { BrowseTarget } from './src/screens/BrowserScreen';
 import IdeasScreen from './src/screens/IdeasScreen';
@@ -89,15 +89,13 @@ function Shell() {
 
   if (!ready) return <View style={s.root} />;
   return (
-    <View style={[s.root, { paddingTop: insets.top + 4 }]}>
-      <Aurora />
+    <Backdrop style={{ paddingTop: insets.top + 4 }}>
       <StatusBar style="light" />
       {/* the browser covers the app instead of replacing it, so the tabs underneath keep their scroll position */}
       {browsing && (
-        <View style={[StyleSheet.absoluteFill, s.root, { zIndex: 10, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-          <Aurora />
+        <Backdrop style={[StyleSheet.absoluteFill, { zIndex: 10, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <BrowserScreen target={browsing} onClose={() => { setBrowsing(null); bump(); }} />
-        </View>
+        </Backdrop>
       )}
       <View style={s.header}>
         <Image source={require('./assets/logo.png')} style={s.logo} />
@@ -124,6 +122,7 @@ function Shell() {
       </View>
       <View style={[s.tabWrap, { paddingBottom: insets.bottom + 8 }]}>
         <View style={s.tabs}>
+          <GlassFill intensity={60} />
           {TABS.map((t) => {
             const on = tab === t.key;
             return (
@@ -140,7 +139,7 @@ function Shell() {
           })}
         </View>
       </View>
-    </View>
+    </Backdrop>
   );
 }
 
@@ -148,6 +147,7 @@ function Shell() {
 const HeadBtn = ({ icon, label, onPress }: { icon: string; label: string; onPress: () => void }) => (
   <Pressable onPress={onPress} hitSlop={4} accessibilityLabel={label}
     style={({ pressed }) => [s.headBtn, pressed && { opacity: 0.7, transform: [{ scale: 0.94 }] }]}>
+    <GlassFill />
     <Text style={s.headIcon}>{icon}</Text>
     <Text style={s.headLabel} numberOfLines={1}>{label}</Text>
   </Pressable>
@@ -162,12 +162,12 @@ const s = StyleSheet.create({
   headBtns: { flexDirection: 'row', gap: 8, marginLeft: 'auto', flexShrink: 0 },
   logo: { width: 34, height: 34, borderRadius: 10 },
   brand: { color: c.text, fontSize: 22, fontWeight: '800', letterSpacing: -0.7, flexShrink: 1 },
-  headBtn: { ...glass, width: 54, height: 50, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  headBtn: { ...glass, width: 54, height: 50, borderRadius: 16, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   headIcon: { fontSize: 17 },
   headLabel: { color: c.dim, fontSize: 9.5, fontWeight: '700', marginTop: 2 },
   tabWrap: { paddingHorizontal: 16, paddingTop: 8 },
   tabs: {
-    ...glass, flexDirection: 'row', backgroundColor: 'rgba(18,20,34,0.72)', borderRadius: radius.xl, padding: 6,
+    ...glass, flexDirection: 'row', backgroundColor: 'rgba(18,20,34,0.45)', borderRadius: radius.xl, padding: 6, overflow: 'hidden',
     shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 20, shadowOffset: { width: 0, height: 8 }, elevation: 10,
   },
   tab: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: radius.lg },

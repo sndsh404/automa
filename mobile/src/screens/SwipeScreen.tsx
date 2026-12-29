@@ -6,6 +6,7 @@ import { api, Job } from '../api';
 import { avatarColor, c, glass, radius, scoreColor } from '../theme';
 import type { BrowseTarget } from './BrowserScreen';
 import JobMenu, { MenuJob } from '../JobMenu';
+import { GlassFill } from '../Aurora';
 
 const W = Dimensions.get('window').width;
 const THRESHOLD = W * 0.28;
@@ -100,6 +101,7 @@ export default function SwipeScreen({ onBrowse }: { onBrowse: (t: BrowseTarget) 
       {progress && (
         <View style={s.progressRow}>
           <View style={s.progressPill}>
+            <GlassFill />
             <Text style={s.progressLabel}>Applied today</Text>
             <View style={s.bar}>
               <View style={[s.barFill, { width: `${Math.min(100, (100 * progress.applied_today) / progress.target)}%` }]} />
@@ -132,6 +134,7 @@ export default function SwipeScreen({ onBrowse }: { onBrowse: (t: BrowseTarget) 
           {...pan.panHandlers}
           style={[s.card, { transform: [{ translateX: pos.x }, { translateY: pos.y }, { rotate }] }]}
         >
+          <GlassFill intensity={70} />
           <Animated.Text style={[s.stamp, s.like, { opacity: likeOpacity }]}>APPLY</Animated.Text>
           <Animated.Text style={[s.stamp, s.nope, { opacity: nopeOpacity }]}>PASS</Animated.Text>
           <View style={s.cardHead}>
@@ -195,6 +198,7 @@ const Round = ({ label, color, size, name, onPress }: {
   <Pressable onPress={onPress} accessibilityLabel={name} hitSlop={6}
     style={({ pressed }) => [s.round, { width: size, height: size, borderRadius: size / 2 },
       pressed && { transform: [{ scale: 0.9 }], backgroundColor: 'rgba(255,255,255,0.16)' }]}>
+    <GlassFill />
     <Text style={[s.roundText, { color, fontSize: Math.round(size * 0.4) }]}>{label}</Text>
   </Pressable>
 );
@@ -216,7 +220,7 @@ const s = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   progressRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
   progressPill: {
-    ...glass, flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10,
+    ...glass, flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, overflow: 'hidden',
     borderRadius: radius.pill, paddingHorizontal: 16, paddingVertical: 11,
   },
   progressLabel: { color: c.dim, fontSize: 12, fontWeight: '600' },
@@ -228,7 +232,7 @@ const s = StyleSheet.create({
   bar: { flex: 1, height: 6, backgroundColor: 'rgba(255,255,255,0.10)', borderRadius: 3, overflow: 'hidden' },
   barFill: { height: 6, backgroundColor: c.good, borderRadius: 3 },
   card: {
-    ...glass, flex: 1, backgroundColor: 'rgba(20,22,38,0.62)', borderRadius: radius.xl, padding: 20,
+    ...glass, flex: 1, backgroundColor: 'rgba(20,22,38,0.40)', borderRadius: radius.xl, padding: 20,
     overflow: 'hidden',
   },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
@@ -260,7 +264,7 @@ const s = StyleSheet.create({
   like: { left: 22, color: c.good, borderColor: c.good, transform: [{ rotate: '-14deg' }] },
   nope: { right: 22, color: c.bad, borderColor: c.bad, transform: [{ rotate: '14deg' }] },
   actions: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 14, paddingTop: 14, paddingBottom: 4 },
-  round: { ...glass, alignItems: 'center', justifyContent: 'center' },
+  round: { ...glass, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   roundText: { fontWeight: '800' },
   btn: { backgroundColor: c.accent, paddingHorizontal: 18, paddingVertical: 11, borderRadius: radius.md },
   btnText: { color: '#0B0B12', fontWeight: '800' },

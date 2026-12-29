@@ -5,7 +5,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, CityEvent } from '../api';
 import { c, radius } from '../theme';
-import Aurora from '../Aurora';
+import { Backdrop } from '../Aurora';
 
 const VIEWS = [
   { key: 'top', label: 'Worth going' }, { key: 'all', label: 'All' }, { key: 'saved', label: 'Saved' },
@@ -65,8 +65,7 @@ export default function EventsScreen({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: c.bg }}>
-        <Aurora />
+      <Backdrop>
         <View style={[s.head, { paddingTop: insets.top + 12 }]}>
           <View style={{ flex: 1 }}>
             <Text style={s.h}>Events in San Francisco</Text>
@@ -143,7 +142,7 @@ export default function EventsScreen({ onClose }: { onClose: () => void }) {
             );
           }}
         />
-      </View>
+      </Backdrop>
     </Modal>
   );
 }
