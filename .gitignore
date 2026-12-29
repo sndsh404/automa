@@ -1,0 +1,21 @@
+# Personal - never commit
+resume/
+data/
+linkedin/
+.env
+*.docx
+*.pdf
+
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+
+# Mobile
+node_modules/
+mobile/.expo/
+mobile/dist/
+
+
+# Personal documents (transcripts, IDs, essays) - never commit
+Personal/

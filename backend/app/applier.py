@@ -1,0 +1,582 @@
+"""Fill application forms on company ATS pages with Playwright (Greenhouse, Lever, Ashby).
+
+Human in the loop, always:
+  1. prepare_draft()  fills the form in a throwaway browser, never submits, and sends you the
+                      complete draft (every field, its value and where it came from, the tailored resume).
+  2. you edit / approve on the phone.
+  3. submit_final()   re-fills exactly what you approved and submits.
+Never guesses: unknown fields come to you blank. CAPTCHAs are never bypassed. Workday / iCIMS /
+Taleo need per-company accounts, so they become manual steps with the tailored resume ready.
+"""
+import json
+import logging
+import re
+
+from playwright.sync_api import TimeoutError as PWTimeout
+from playwright.sync_api import sync_playwright
+
+import time
+
+from . import answers, config, db, mail, notify, profile
+
+log = logging.getLogger("automa.applier")
+
+FIELDS_JS = """
+() => {
+  const out = [];
+  const vis = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const labelFor = el => {
+    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return l.innerText; }
+    const al = el.getAttribute('aria-label'); if (al) return al;
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) { const t = lb.split(' ').map(i => document.getElementById(i)?.innerText || '').join(' '); if (t.trim()) return t; }
+    for (let node = el, i = 0; i < 4 && node.parentElement; i++, node = node.parentElement) {
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.matches('label, legend') && sib.innerText.trim()) return sib.innerText;
+      }
+    }
+    // Lever: the question is in .application-label beside .application-field (whose empty text read as the label)
+    const lq = el.closest('.application-question');
+    if (lq) { const l = lq.querySelector('.application-label'); if (l && l.innerText.trim()) return l.innerText; }
+    const wrap = el.closest('label, fieldset, .field, .application-question, [class*="field"], [class*="question"]');
+    if (wrap) { const lg = wrap.querySelector('legend, label, .text, [class*="label"]'); if (lg && lg.innerText) return lg.innerText; return wrap.innerText.slice(0, 200); }
+    return el.name || el.placeholder || '';
+  };
+  // A radio group with no <fieldset><legend>: the question is the text just before the box holding all options
+  // (Lever read its first option, "Yes" / "PhD", as the question).
+  const groupLabel = group => {
+    let box = group[0].parentElement;
+    while (box && !group.every(g => box.contains(g))) box = box.parentElement;
+    for (let node = box, i = 0; node && i < 4; i++, node = node.parentElement) {
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.querySelector('input, select, textarea')) break;
+        const t = (sib.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (t && t.length < 300) return t;
+      }
+    }
+    return '';
+  };
+  // The hint / description a form shows under a question ("Paste your workatastartup.com profile link").
+  const helpFor = (el, label) => {
+    const parts = [];
+    const ph = el.getAttribute('placeholder');  // skip generic ones: "Type here...", "https://example.com"
+    if (ph && !/example|type here|^select|^enter|start typing|your answer|^[.\\s]*$/i.test(ph)) parts.push(ph);
+    const db = el.getAttribute('aria-describedby');
+    if (db) db.split(' ').forEach(i => { const t = document.getElementById(i)?.innerText; if (t) parts.push(t); });
+    const wrap = el.closest('.ashby-application-form-field-entry, .application-question, .field, fieldset, [class*="question"], [class*="field"]');
+    if (wrap) wrap.querySelectorAll('[class*="description"], [class*="help"], [class*="hint"], [class*="subtitle"], small')
+      .forEach(d => { const t = d.innerText; if (t && t.length < 400) parts.push(t); });
+    const norm = t => t.replace(/\\s+/g, ' ').replace(/[*\\s]+$/, '').trim();
+    const lab = norm(label || '');
+    const uniq = [...new Set(parts.map(norm))].filter(t => t && t !== lab && !lab.includes(t) && !t.includes(lab)
+      && !/^select\\b|type here|example\\.com/i.test(t));
+    return uniq.join(' · ').slice(0, 400);
+  };
+  let n = 0;
+  const seenRadio = new Set();
+  for (const el of document.querySelectorAll('input, select, textarea')) {
+    const type = (el.type || el.tagName).toLowerCase();
+    if (['hidden','submit','button','search'].includes(type)) continue;
+    if (type !== 'file' && !vis(el)) continue;
+    if (el.getAttribute('aria-hidden') === 'true' || (el.tabIndex === -1 && type !== 'file')) continue;
+    el.setAttribute('data-automa', String(++n));
+    const f = { ref: String(n), tag: el.tagName.toLowerCase(), type, name: el.name || '', id: el.id || '',
+                label: (labelFor(el) || '').replace(/\\s+/g, ' ').trim(),
+                required: el.required || el.getAttribute('aria-required') === 'true' || /\\*\\s*$/.test(labelFor(el) || ''),
+                role: el.getAttribute('role') || '', value: el.value || '' };
+    f.help = helpFor(el, f.label);
+    if (el.tagName === 'SELECT') f.options = [...el.options].map(o => o.text.trim()).filter(t => t && !/^select/i.test(t));
+    if (type === 'radio' || type === 'checkbox') {
+      if (seenRadio.has(el.name) && el.name) continue;
+      seenRadio.add(el.name);
+      const group = el.name ? [...document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`)] : [el];
+      f.options = group.map(g => { g.setAttribute('data-automa-opt', String(n)); return (document.querySelector(`label[for="${CSS.escape(g.id)}"]`)?.innerText || g.value || '').trim(); });
+      const fs = el.closest('fieldset');
+      if (fs && fs.querySelector('legend')) f.label = fs.querySelector('legend').innerText.trim();
+      else if (!f.label || f.options.some(o => o && f.label.startsWith(o))) f.label = groupLabel(group) || f.label;
+    }
+    out.push(f);
+  }
+  // Ashby Yes/No questions: two buttons over a hidden checkbox
+  for (const box of document.querySelectorAll('.ashby-application-form-input-yesno')) {
+    const entry = box.closest('.ashby-application-form-field-entry');
+    const lab = entry && entry.querySelector('label');
+    const ref = String(++n);
+    const btns = [...box.querySelectorAll('button')];
+    btns.forEach((b) => b.setAttribute('data-automa-opt', ref));
+    const on = btns.find((b) => b.getAttribute('aria-pressed') === 'true');
+    out.push({ ref, tag: 'input', type: 'radio', name: '', id: '', label: (lab ? lab.innerText : '').replace(/\\s+/g, ' ').trim(),
+               required: !!(lab && /required/.test(lab.className)), role: '', value: on ? on.innerText.trim() : '',
+               options: btns.map((b) => b.innerText.trim()) });
+  }
+  return out;
+}
+"""
+
+FORM_READY = "input[type=email], input[type=text], input[type=tel], textarea"
+# The challenge frames of reCAPTCHA (api2 *and* enterprise, which Ashby uses), hCaptcha and Cloudflare. reCAPTCHA keeps
+# its bframe on the page, hidden, until it challenges you, so only a *visible* frame counts (see _captcha).
+CAPTCHA = ("iframe[src*='recaptcha'][src*='bframe'], iframe[src*='hcaptcha.com'][title*='challenge'], "
+           "iframe[src*='hcaptcha.com'][src*='frame=challenge'], iframe[src*='challenges.cloudflare']")
+# "Are you enrolled at the University of Waterloo and eligible for its co-op term?": a program for one school's students.
+OTHER_SCHOOL_ONLY = re.compile(
+    r"\b(currently )?(enrolled|a student) at (the )?(university of [a-z]+( [a-z]+)?|[a-z]+ (university|college|institute))"
+    r"\b.{0,80}\b(co-?op|eligible|work term|program)", re.I)
+
+
+def _captcha(page) -> bool:
+    """A CAPTCHA challenge is showing (not just loaded and hidden)."""
+    try:
+        frames = page.locator(CAPTCHA)
+        return any(frames.nth(i).is_visible() for i in range(frames.count()))
+    except Exception:
+        return False
+SUCCESS = re.compile(r"(thank(s| you) for (applying|your application)|application (has been |was )?"
+                     r"(successfully )?(submitted|received)|we('ve| have) received your application|"
+                     r"your application (has been|was) (sent|submitted|received))", re.I)
+VERIFY_CODE = re.compile(r"(security|verification|confirmation) code (was |has been )?(sent|emailed)|"
+                         r"enter the [\w-]+ code", re.I)
+SUBMIT_BUTTON = "button[type=submit], input[type=submit], button:has-text('Submit')"
+FORM_ERRORS = "[role=alert], .error:visible, .field-error:visible, [class*='error-message']:visible"
+# where a site wants the code it emailed you: one box per character, or one field
+CODE_BOXES = "input[maxlength='1']:visible"
+CODE_INPUT = ("input[autocomplete='one-time-code']:visible, input[name*='code' i]:visible, "
+              "input[id*='code' i]:visible, input[id*='security' i]:visible, "
+              "input[aria-label*='code' i]:visible, input[placeholder*='code' i]:visible")
+CODE_CONFIRM = ("button:has-text('Verify'):visible, button:has-text('Confirm'):visible, "
+                "button:has-text('Continue'):visible")
+
+
+def enter_email_code(page, company: str, since: float) -> str | None:
+    """The site emailed you a one-time code: read it from your inbox (read-only), type it in and submit again.
+    Returns the code used, or None if no code arrived / there was nowhere to put it."""
+    code = mail.wait_for_code(company, since)
+    if not code:
+        return None
+    boxes = page.locator(CODE_BOXES)
+    if boxes.count() >= 4:
+        if boxes.count() >= len(code):
+            for i, ch in enumerate(code):
+                boxes.nth(i).fill(ch)
+        else:
+            boxes.first.click()
+            page.keyboard.type(code, delay=80)
+    else:
+        field = page.locator(CODE_INPUT).first
+        if field.count() == 0:
+            return None
+        field.fill(code)
+    page.wait_for_timeout(600)
+    confirm = page.locator(CODE_CONFIRM)
+    button = confirm.first if confirm.count() else page.locator(SUBMIT_BUTTON).first
+    if button.count() and button.is_visible():
+        button.click()
+    else:
+        page.keyboard.press("Enter")
+    return code
+
+
+def ats_of(url: str) -> str:
+    u = url.lower()
+    for key, pat in (("greenhouse", "greenhouse.io"), ("lever", "lever.co"), ("ashby", "ashbyhq.com"),
+                     ("workday", "myworkdayjobs"), ("icims", "icims.com"), ("taleo", "taleo.net"),
+                     ("smartrecruiters", "smartrecruiters.com"), ("linkedin", "linkedin.com"),
+                     ("handshake", "joinhandshake.com")):
+        if pat in u:
+            return key
+    return "other"
+
+
+def _apply_url(url: str, ats: str) -> str:
+    if ats == "lever" and not url.rstrip("/").endswith("/apply"):
+        return url.rstrip("/") + "/apply"
+    if ats == "ashby" and "/application" not in url:
+        return url.rstrip("/") + "/application"
+    return url
+
+
+def _options_locator(page, el):
+    """Options belonging to THIS dropdown (pages often hold other hidden option lists)."""
+    lb = el.get_attribute("aria-controls") or el.get_attribute("aria-owns")
+    if lb:
+        return page.locator(f'[id="{lb}"] [role=option]')
+    return page.locator("[role=option]:visible")
+
+
+def _combobox_options(page, ref: str) -> list[str]:
+    """React-select style dropdowns only render options after a click."""
+    el = page.locator(f'[data-automa="{ref}"]')
+    try:
+        el.click(timeout=3000)
+        page.wait_for_timeout(400)
+        opts = [o.strip() for o in _options_locator(page, el).all_inner_texts() if o.strip()]
+        page.keyboard.press("Escape")
+        page.mouse.click(5, 5)  # make sure the menu is closed before the next dropdown
+        page.wait_for_timeout(200)
+        # long lists (schools, countries) are type-to-search: treat as free text
+        return opts if 0 < len(opts) <= 40 else []
+    except Exception:
+        return []
+
+
+def _set_status(job_id: str, status: str, **extra) -> None:
+    sets = ", ".join(f"{k}=?" for k in extra)
+    with db.conn() as c:
+        c.execute(f"UPDATE applications SET status=?, updated_at=?{', ' + sets if sets else ''} WHERE job_id=?",
+                  (status, db.now(), *extra.values(), job_id))
+
+
+def _inbox(kind: str, job: dict, title: str, body: str = "", options=None, answer_key: str = "",
+           payload: dict | None = None) -> None:
+    with db.conn() as c:
+        dup = c.execute("SELECT 1 FROM inbox WHERE resolved=0 AND kind=? AND job_id=? AND answer_key=? AND title=?",
+                        (kind, job["id"], answer_key, title)).fetchone()
+        if dup:
+            return
+        c.execute("INSERT INTO inbox(kind,job_id,answer_key,title,body,options,payload,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                  (kind, job["id"], answer_key, title, body, json.dumps(options or []), json.dumps(payload or {}), db.now()))
+
+
+def _field_key(f: dict, seen: dict) -> str:
+    """Stable id for a field across page loads: normalized label + occurrence index."""
+    base = answers.normalize(f["label"])[:80] or f'{f["type"]}:{f.get("id") or f.get("name")}'
+    n = seen.get(base, 0)
+    seen[base] = n + 1
+    return f"{base}#{n}"
+
+
+def _kind(f: dict) -> str:
+    if f["type"] == "file":
+        return "file"
+    if f["tag"] == "textarea":
+        return "textarea"
+    if f["tag"] == "select" or (f["role"] == "combobox" and f.get("options")):
+        return "select"
+    if f["type"] in ("radio", "checkbox"):
+        return "choice"
+    if f["role"] == "combobox":
+        return "search"  # type-to-search dropdown (schools, countries)
+    return "text"
+
+
+def _open_form(pw, job: dict):
+    ats = ats_of(job["url"])
+    browser = pw.chromium.launch(headless=True)
+    page = browser.new_page(viewport={"width": 1280, "height": 2000})
+    try:
+        page.goto(_apply_url(job["url"], ats), wait_until="networkidle", timeout=45000)
+    except PWTimeout:
+        pass
+    apply_btn = page.locator("a:has-text('Apply'), button:has-text('Apply for this job')").first
+    if ats == "greenhouse" and apply_btn.count() and not page.locator("input[type=file]").count():
+        apply_btn.click()
+        page.wait_for_timeout(1500)
+    # Ashby renders the form with JavaScript after the page "loads": wait for real inputs, reload once if needed.
+    for attempt in range(2):
+        try:
+            page.wait_for_selector(FORM_READY, state="visible", timeout=20000)
+            page.wait_for_timeout(1000)
+            break
+        except PWTimeout:
+            if attempt == 0:
+                page.reload(wait_until="networkidle", timeout=45000)
+    fields = page.evaluate(FIELDS_JS)
+    seen: dict = {}
+    for f in fields:
+        if f["role"] == "combobox" and not f.get("options"):
+            f["options"] = _combobox_options(page, f["ref"])
+        f["fkey"] = _field_key(f, seen)
+        f["kind"] = _kind(f)
+    return browser, page, fields
+
+
+class NotInList(ValueError):
+    """Your answer isn't one of the form's choices and it offers no way to say "other"."""
+
+
+def _click_option(page, el, text: str) -> None:
+    """Click the option whose text IS `text`. Substring matching picked "Christian Brothers University" for "Other"."""
+    opts = _options_locator(page, el)
+    texts = [t.strip() for t in opts.all_inner_texts()]
+    want = text.strip().lower()
+    idx = next((i for i, t in enumerate(texts) if t.lower() == want), None)
+    if idx is None:
+        idx = next((i for i, t in enumerate(texts) if t.split("\n")[0].strip().lower() == want.split("\n")[0]), None)
+    if idx is None:
+        raise NotInList(f"'{text}' is not among the options shown")
+    opts.nth(idx).click(timeout=5000)
+
+
+def _suggestion_for(value: str, suggestions: list[str]) -> str | None:
+    """The search suggestion that is this value: exact, else one that starts with it as whole words
+    ("United States" -> "United States +1", "San Francisco" -> "San Francisco, California, United States"),
+    preferring your own state/country over namesakes ("San Francisco, Cebu, Philippines"), then the shortest."""
+    v = value.strip().lower()
+    firsts = [(s, s.split("\n")[0].strip().lower()) for s in suggestions]
+    exact = next((s for s, f in firsts if f == v), None)
+    if exact or not v:
+        return exact
+    starts = [s for s, f in firsts if f.startswith(v) and not f[len(v):len(v) + 1].isalnum()]
+    if not starts:
+        return None
+    addr = profile.load()["addresses"]["default"]
+    hints = [h.lower() for h in (addr.get("country"), addr.get("state")) if h]
+    return min(starts, key=lambda s: (-sum(bool(re.search(rf"\b{re.escape(h)}\b", s.lower())) for h in hints), len(s)))
+
+
+CUSTOM_ENTRY = re.compile(r"^\s*(create|add|use|enter|select)\b", re.I)  # "Create 'Example State University'"
+
+
+def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -> str | None:
+    """Put one value into one field. Returns the option actually picked when it differs. Raises on failure."""
+    el = page.locator(f'[data-automa="{f["ref"]}"]')
+    if f["kind"] == "file":
+        el.set_input_files(resume_path)
+        page.wait_for_timeout(1500)
+    elif f["kind"] == "choice":
+        idx = f["options"].index(value)
+        opt = page.locator(f'[data-automa-opt="{f["ref"]}"]').nth(idx)
+        if opt.evaluate("e => e.tagName") == "BUTTON":
+            if opt.get_attribute("aria-pressed") != "true":
+                opt.click()
+        else:
+            opt.check()
+    elif f["tag"] == "select":
+        el.select_option(label=value)
+    elif f["role"] == "combobox":
+        el.click(timeout=8000)
+        if f.get("options"):
+            _click_option(page, el, value)
+        else:
+            # type-to-search: only click a matching suggestion; never press Enter (it can submit the form).
+            # Order: your exact answer, then your own entry where the field allows adding one, then (a combined
+            # major) its first part, then Other - except for a major, where "Other" says nothing about you.
+            el.fill(value)
+            page.wait_for_timeout(1200)
+            suggestions = [o.strip() for o in _options_locator(page, el).all_inner_texts()]
+            pick = _suggestion_for(value, suggestions)
+            custom = None if pick else next((s for s in suggestions if CUSTOM_ENTRY.match(s)
+                                             and value.strip().lower() in s.lower()), None)
+            if custom:
+                _click_option(page, el, custom)
+                return None  # the field now holds your own text
+            for part in ([] if pick or len(answers.parts(value)) < 2 else answers.parts(value)[:1]):
+                el.fill(part)
+                page.wait_for_timeout(1200)
+                suggestions = [o.strip() for o in _options_locator(page, el).all_inner_texts()]
+                pick = _suggestion_for(part, suggestions)
+            for fallback in ([] if pick or key == "major" else ["Other", "Not Listed", "None"]):
+                el.fill(fallback)
+                page.wait_for_timeout(1200)
+                suggestions = [o.strip() for o in _options_locator(page, el).all_inner_texts()]
+                pick = answers.other_option([s.split("\n")[0] for s in suggestions])
+                if pick:
+                    break
+            if not pick:
+                el.fill("")
+                raise NotInList(f"'{value}' is not in their list" + ("" if key == "major" else
+                                                                       " and the form has no Other / Not listed option"))
+            _click_option(page, el, pick)
+            return pick
+    else:
+        el.fill(value)
+
+
+def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False) -> dict:
+    """What the agent wants to put in a field, and where that answer came from."""
+    label = f["label"]
+    if f["kind"] == "file":
+        ident = f'{label} {f["id"]} {f["name"]}'
+        if re.search(r"resume|\bcv\b", ident, re.I):
+            return {"value": "resume", "source": "resume"}
+        return {"value": "", "source": "file"}
+    if f["kind"] == "textarea" and not answers.canonical_key(label)[0]:
+        key = answers.essay_key(job["company"], label)
+        return {"value": answers.essay_answer(job["company"], label) or "", "source": "essay", "answer_key": key}
+    opts = f.get("options") or []
+    if re.fullmatch(r"(start|end) date\*?", label.strip(), re.I) and opts:
+        # month/year dropdowns in an education block: school dates, not the internship start date
+        part = "year" if any(re.fullmatch(r"(19|20)\d\d", o) for o in opts) else "month"
+        label = (f"graduation {part}" if label.lower().startswith("end") else f"education start {part}")
+    res = answers.resolve(label, opts, job["company"], precise, two_majors,
+                          answers.grad_fit(job.get("description", "")))
+    return {"value": res["answer"] or "", "source": res["source"] if res["answer"] else "blank",
+            "answer_key": res["key"], "confidence": res["confidence"], **({"note": res["note"]} if res.get("note") else {})}
+
+
+def refresh_open_drafts() -> int:
+    """Fill blanks in drafts awaiting review from answers given since they were drafted (no browser).
+    Approval re-fills the form from these values, so nothing needs to be re-drafted."""
+    updated = 0
+    with db.conn() as c:
+        rows = c.execute("SELECT a.job_id, a.draft, j.company FROM applications a JOIN jobs j ON j.id=a.job_id "
+                         "WHERE a.status='needs_review'").fetchall()
+    for r in rows:
+        draft = json.loads(r["draft"] or "{}")
+        changed = False
+        for f in draft.get("fields", []):
+            if f.get("value") or f.get("error") or f["kind"] == "file" or f["label"] == "(unlabeled)":
+                continue
+            if f["source"] == "essay":
+                val = answers.essay_answer(r["company"], f["label"])
+                res = {"answer": val, "source": "essay", "key": f.get("answer_key"), "confidence": 1}
+            else:
+                res = answers.resolve(f["label"], f.get("options") or [], r["company"])
+            if res["answer"]:
+                f.update(value=res["answer"], source=res["source"], answer_key=res["key"], confidence=res["confidence"])
+                changed = True
+        if changed:
+            draft["missing"] = sum(1 for d in draft["fields"] if d["required"] and (not d["value"] or d.get("error"))
+                                   and d["kind"] != "file")
+            with db.conn() as c:
+                c.execute("UPDATE applications SET draft=? WHERE job_id=?", (json.dumps(draft), r["job_id"]))
+            updated += 1
+    return updated
+
+
+def prepare_draft(job: dict, resume: dict) -> str:
+    """Fill the form in a throwaway browser, never submit, and send the full draft to the phone."""
+    ats = ats_of(job["url"])
+    if ats not in ("greenhouse", "lever", "ashby"):
+        _inbox("manual_step", job, f'Apply on the site: {job["company"]}',
+               f'{ats.title()} needs its own login. Your tailored resume is ready to download in the app.',
+               payload={"url": job["url"]})
+        _set_status(job["id"], "manual")
+        notify.send("Manual apply ready", f'{job["company"]} - {job["title"]}', {"tab": "inbox"})
+        return "manual"
+
+    shot = str(config.SCREENSHOTS / f'{job["id"].replace(":", "_")}.png')
+    resume_path = resume.get("pdf") or resume["docx"]
+    with sync_playwright() as pw:
+        browser, page, fields = _open_form(pw, job)
+        if not any(f["kind"] != "file" for f in fields):  # never send you an empty draft
+            page.screenshot(path=shot, full_page=True)
+            browser.close()
+            _inbox("manual_step", job, f'Apply on the site: {job["company"]}',
+                   "The form didn't load for the agent. Open & autofill fills it from your memory.",
+                   payload={"url": job["url"]})
+            _set_status(job["id"], "manual", screenshot=shot)
+            return "manual"
+        keys = {answers.canonical_key(f["label"])[0] for f in fields}
+        precise = "street" in keys
+        two_majors = "major2" in keys  # a second-major field: one major in each
+        draft, blocked = [], []
+        for f in sorted(fields, key=lambda x: x["kind"] == "file"):  # uploads last: some forms re-render
+            if f["value"] and f["kind"] not in ("choice", "file"):
+                continue  # pre-filled by the site
+            item = {"fkey": f["fkey"], "label": f["label"] or "(unlabeled)", "kind": f["kind"],
+                    "options": f.get("options") or [], "required": bool(f["required"]), "help": f.get("help", ""),
+                    **_propose(f, job, precise, two_majors)}
+            if item["value"]:
+                try:
+                    picked = _fill(page, f, item["value"], resume_path, item.get("answer_key"))
+                    if picked and picked != item["value"]:
+                        item["note"] = f"'{item['value']}' isn't in their list, so '{picked}' was picked"
+                        item["value"] = picked
+                except NotInList as e:
+                    page.keyboard.press("Escape")
+                    if item["required"]:
+                        item["error"] = str(e)[:200]
+                        blocked.append(f'{item["label"][:60]}: {e}')
+                    else:  # optional: leave it empty instead of blocking the application
+                        item.update(value="", note=f"Left empty: {e}")
+                except Exception as e:
+                    page.keyboard.press("Escape")  # close any menu so it can't cover the next field
+                    item["error"] = str(e)[:200]
+            school = (profile.load().get("education", {}).get("school") or "\x00").lower()
+            if OTHER_SCHOOL_ONLY.search(item["label"]) and school not in item["label"].lower():
+                blocked.append(f'{item["label"][:60]}: only for students of that school')
+            draft.append(item)
+        page.screenshot(path=shot, full_page=True)
+        captcha = _captcha(page)
+        browser.close()
+
+    # Things that need you first: required + empty/failed, then essays, then guesses, then the sure ones.
+    order = {"blank": 0, "essay": 1, "fuzzy": 2, "file": 3, "memory": 4, "resume": 5}
+    draft.sort(key=lambda d: (bool(d["value"]) and not d.get("error") or not d["required"], order.get(d["source"], 6)))
+    missing = sum(1 for d in draft if d["required"] and (not d["value"] or d.get("error")) and d["kind"] != "file")
+    payload = {"fields": draft, "resume": resume, "captcha": captcha, "missing": missing, "blocked": blocked}
+    _set_status(job["id"], "needs_review", screenshot=shot, draft=json.dumps(payload), notes="")
+    with db.conn() as c:
+        c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind='review_draft' AND resolved=0", (job["id"],))
+    _inbox("review_draft", job, f'Review draft: {job["company"]}', job["title"])
+    msg = (f"can't be completed as-is ({blocked[0][:80]}), skip it?" if blocked else
+           f"{missing} field(s) need you" if missing else "everything filled, check and approve")
+    notify.send(f'Draft ready: {job["company"]}', f'{job["title"]}: {msg}.', {"tab": "inbox", "job_id": job["id"]})
+    return "needs_review"
+
+
+def submit_final(job: dict, values: dict, resume_path: str) -> str:
+    """Re-open the form, fill exactly the values you approved, and submit. Runs only after your approval."""
+    shot = str(config.SCREENSHOTS / f'{job["id"].replace(":", "_")}.png')
+    problems = []
+    with sync_playwright() as pw:
+        browser, page, fields = _open_form(pw, job)
+        if not values or not any(f["kind"] != "file" for f in fields):
+            problems.append("the form didn't load or the draft was empty, nothing was sent")
+        for f in sorted(fields, key=lambda x: x["kind"] == "file"):
+            v = values.get(f["fkey"], "")
+            if not v:
+                if f["required"] and not f["value"] and f["kind"] != "file":
+                    problems.append(f'{f["label"]}: empty')
+                continue
+            try:
+                _fill(page, f, v, resume_path)
+            except Exception as e:
+                page.keyboard.press("Escape")
+                problems.append(f'{f["label"]}: {e}'[:200])
+        if _captcha(page):
+            problems.append("CAPTCHA on the page - open the link and finish this one on the site")
+        if problems:
+            page.screenshot(path=shot, full_page=True)
+            browser.close()
+            _set_status(job["id"], "needs_review", notes="; ".join(problems)[:1000], screenshot=shot)
+            _inbox("review_draft", job, f'Fix before submit: {job["company"]}', "; ".join(problems)[:500])
+            notify.send("Couldn't submit yet", f'{job["company"]}: {problems[0]}', {"tab": "inbox"}, urgent=True)
+            return "needs_review"
+        submit = page.locator(SUBMIT_BUTTON).first
+        clicked_at = time.time()
+        submit.click()
+        text = ""
+        for _ in range(10):  # confirmation pages can take a while
+            page.wait_for_timeout(2000)
+            text = page.inner_text("body")
+            if SUCCESS.search(text) or VERIFY_CODE.search(text) or _captcha(page):
+                break
+        if VERIFY_CODE.search(text) and not SUCCESS.search(text):
+            code = enter_email_code(page, job["company"], clicked_at)
+            log.info("%s: emailed code %s", job["company"], "entered" if code else "not found")
+            for _ in range(10 if code else 0):
+                page.wait_for_timeout(2000)
+                text = page.inner_text("body")
+                if SUCCESS.search(text) or _captcha(page):
+                    break
+        challenged = _captcha(page)  # invisible reCAPTCHA can pop up only on Submit
+        form_still_there = submit.count() > 0 and submit.is_visible()
+        site_errors = [e.strip() for e in page.locator(FORM_ERRORS).all_inner_texts() if e.strip()][:3]
+        page.screenshot(path=shot, full_page=True)
+        browser.close()
+    if SUCCESS.search(text):
+        _set_status(job["id"], "submitted", screenshot=shot, notes="")
+        notify.send("Submitted", f'{job["company"]} - {job["title"]}', {"tab": "tracker"})
+        return "submitted"
+    if challenged or VERIFY_CODE.search(text) or form_still_there:
+        note = ("The site showed a CAPTCHA on Submit, so it was NOT sent." if challenged else
+                ("The site emailed you a verification code and it didn't arrive in Gmail within 3 minutes "
+                 "(or wasn't accepted), so it was NOT sent." if mail.enabled() else
+                 "The site emailed you a verification code (Gmail sync is off), so it was NOT sent.")
+                if VERIFY_CODE.search(text) else
+                ("The site rejected it, NOT sent: " + " | ".join(site_errors)[:300] + "." if site_errors else
+                 "The form was still on the page after Submit (most likely a CAPTCHA that couldn't be seen), "
+                 "so it was NOT sent."))
+        note += " Finish in the app browser: Open & autofill, then the site's Submit."
+        _set_status(job["id"], "needs_review", notes=note, screenshot=shot)
+        _inbox("review_draft", job, f'Fix before submit: {job["company"]}', note)
+        notify.send("Your turn", f'{job["company"]}: {note[:120]}', {"tab": "inbox", "job_id": job["id"]}, urgent=True)
+        return "needs_review"
+    # Submit was clicked and no error showed, but the confirmation wasn't recognised. It most likely went
+    # through: never mark it failed (that invites a duplicate). Gmail sync confirms it when the email arrives.
+    note = "Submitted, but the confirmation page wasn't recognised. Check the screenshot or your email before re-applying."
+    _set_status(job["id"], "submitted", screenshot=shot, notes=note)
+    notify.send("Submitted (unconfirmed)", f'{job["company"]} - {job["title"]}', {"tab": "tracker"}, urgent=True)
+    return "submitted"

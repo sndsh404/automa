@@ -1,0 +1,91 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  /* same palette as the phone app (mobile/src/theme.ts) */
+  :root { --bg:#090A0F; --card:#13151C; --hi:#1B1E28; --text:#F2F4F8; --dim:#8C92A4; --accent:#8B7CFF; --accentSoft:rgba(139,124,255,.14);
+          --good:#3DD68C; --goodSoft:rgba(61,214,140,.14); --bad:#FF6B7A; --badSoft:rgba(255,107,122,.14);
+          --warn:#FFC857; --warnSoft:rgba(255,200,87,.14); --border:#232734; }
+  * { box-sizing:border-box; }
+  body { margin:0; width:360px; background:var(--bg); color:var(--text); font:12px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border); }
+  h1 { font-size:14px; margin:0; flex:1; }
+  .dot { width:7px; height:7px; border-radius:99px; background:var(--dim); }
+  .dot.ok { background:var(--good); } .dot.err { background:var(--bad); }
+  .link { color:var(--dim); background:none; border:0; cursor:pointer; font:inherit; padding:0; }
+  .link:hover { color:var(--text); }
+  main { padding:10px 12px 12px; display:grid; gap:8px; }
+
+  .page { display:flex; align-items:center; gap:8px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:8px; }
+  .page .meta { flex:1; min-width:0; }
+  .page b, .row b { display:block; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .page small, .row small { display:block; color:var(--dim); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+  .actions { display:flex; gap:6px; }
+  .act { flex:1; border:1px solid var(--border); background:var(--card); color:var(--text); font:600 12px system-ui; border-radius:99px; padding:6px 0; cursor:pointer; }
+  .act:hover { border-color:var(--accent); }
+  .act.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .act:disabled { opacity:.5; cursor:default; }
+  #msg { color:var(--dim); font-size:11px; min-height:0; }
+  #msg:empty { display:none; }
+  #msg.err { color:var(--warn); }
+
+  .chips { display:flex; gap:5px; overflow-x:auto; scrollbar-width:none; }
+  .chip { flex:none; background:var(--card); border:1px solid var(--border); color:var(--dim); border-radius:99px; padding:3px 9px; font:600 11px system-ui; cursor:pointer; }
+  .chip.on { background:var(--accentSoft); border-color:var(--accent); color:var(--text); }
+  input { width:100%; background:var(--card); border:1px solid var(--border); color:var(--text); border-radius:99px; padding:6px 11px; font:inherit; outline:none; }
+  input:focus { border-color:var(--accent); }
+
+  /* about 5 rows visible, the rest scroll */
+  #list { height:236px; overflow-y:auto; overflow-x:hidden; display:grid; grid-template-columns:minmax(0, 1fr); align-content:start; gap:4px; padding-right:2px; }
+  #list::-webkit-scrollbar { width:6px; } #list::-webkit-scrollbar-thumb { background:var(--border); border-radius:6px; }
+  .row { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:6px 8px; color:var(--text); cursor:pointer; font:inherit; height:43px; }
+  .row:hover { background:var(--hi); border-color:var(--accent); }
+  .row .meta { flex:1; min-width:0; }
+  .av { flex:none; width:26px; height:26px; border-radius:8px; display:grid; place-items:center; font:700 12px system-ui; color:#0B0E13; }
+  .st { flex:none; font:600 10px system-ui; border-radius:99px; padding:2px 7px; }
+  .row.match { cursor:pointer; gap:6px; }
+  .row.match .av { margin-left:2px; }
+  .mini { flex:none; width:24px; height:24px; border-radius:99px; border:1px solid var(--border); background:var(--hi); color:var(--dim); font:700 11px system-ui; cursor:pointer; padding:0; }
+  .mini:hover { color:var(--bad); border-color:var(--bad); }
+  .mini.go { color:var(--good); } .mini.go:hover { background:var(--goodSoft); border-color:var(--good); }
+  .mini:disabled { opacity:.4; cursor:default; }
+  .empty { color:var(--dim); text-align:center; padding:20px 0; }
+
+  label { display:grid; gap:4px; color:var(--dim); font-size:11px; }
+  label input { border-radius:8px; }
+  .hint { color:var(--dim); font-size:11px; margin:0; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header><span class="dot" id="dot"></span><h1>Automa</h1><button class="link" id="gear">Settings</button></header>
+<main>
+  <section id="app" style="display:grid;gap:8px">
+    <div class="page" id="page"><div class="meta"><small>Checking this page…</small></div></div>
+    <div class="actions">
+      <button class="act primary" data-a="fill" title="Alt+Shift+F">Fill</button>
+      <button class="act" data-a="resume" title="Alt+Shift+R">Resume</button>
+      <button class="act" data-a="save" title="Save what you typed to memory">Save</button>
+      <button class="act" data-a="applied" id="applied" title="Mark submitted">Applied</button>
+      <button class="act" data-a="addJob" id="add" hidden title="Add this posting to your queue">Add job</button>
+    </div>
+    <button class="act" data-a="essays" title="Write every empty essay answer on this page from your resume, projects and story bank. Each essay box also gets its own button.">✎ Draft essays from my stories</button>
+    <button class="act" data-a="workday" id="workday" hidden
+      title="Any Workday step: on My Experience it rewrites your jobs (with descriptions), education, languages and websites from your resume; on every step it answers the dropdowns and questions">Fill this Workday step</button>
+    <div id="msg"></div>
+    <div class="chips" id="chips"></div>
+    <input id="q" placeholder="Search company or role">
+    <div id="list"><div class="empty">Loading your applications…</div></div>
+  </section>
+  <section id="settings" hidden style="display:grid;gap:8px">
+    <label>Server <input id="server" placeholder="http://127.0.0.1:8787"></label>
+    <label>Token <input id="token" type="password" placeholder="AUTOMA_API_TOKEN from .env"></label>
+    <p class="hint">On the laptop: http://127.0.0.1:8787. Elsewhere: the laptop's Tailscale address, e.g. http://100.x.y.z:8787.</p>
+    <button class="act primary" id="saveSettings">Save</button>
+  </section>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

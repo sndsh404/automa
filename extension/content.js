@@ -1,0 +1,545 @@
+// Runs in every page and frame (Greenhouse/Lever forms are often embedded in an iframe).
+// Finds form fields, fills them, attaches the resume. Never clicks Submit.
+// The phone's in-app browser runs this same file (the laptop serves it at /ext/content.js): fix it once, both get it.
+(() => {
+  if (window.__automaExt) return;
+  window.__automaExt = true;
+
+  const vis = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const txt = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const labelFor = (el) => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l && txt(l.innerText)) return l.innerText; }
+    const al = el.getAttribute('aria-label'); if (al) return al;
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) { const t = lb.split(' ').map((i) => (document.getElementById(i) || {}).innerText || '').join(' '); if (txt(t)) return t; }
+    for (let node = el, i = 0; i < 4 && node.parentElement; i++, node = node.parentElement) {
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.matches('label, legend') && sib.innerText.trim()) return sib.innerText;
+      }
+    }
+    // Lever: <li class="application-question"><div class="application-label">Question</div><div class="application-field">…
+    const lq = el.closest('.application-question');
+    if (lq) { const l = lq.querySelector('.application-label'); if (l && txt(l.innerText)) return l.innerText; }
+    const wrap = el.closest('label, fieldset, [data-automation-id^="formField"], .field, .application-question, [class*="field"], [class*="question"]');
+    if (wrap) { const lg = wrap.querySelector('legend, label, .text, [class*="label"]'); if (lg && txt(lg.innerText)) return lg.innerText; return wrap.innerText.slice(0, 200); }
+    return el.name || el.placeholder || '';
+  };
+  // A radio group with no <fieldset><legend>: the question is the text just before the box holding all options.
+  const groupLabel = (group) => {
+    let box = group[0].parentElement;
+    while (box && !group.every((g) => box.contains(g))) box = box.parentElement;
+    for (let node = box, i = 0; node && i < 4; i++, node = node.parentElement) {
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.querySelector('input, select, textarea')) break;
+        const t = txt(sib.innerText);
+        if (t && t.length < 300) return t;
+      }
+    }
+    return '';
+  };
+  let n = 0;
+  const optLabel =(g) => txt((g.id && (document.querySelector('label[for="' + CSS.escape(g.id) + '"]') || {}).innerText) || (g.closest('label') || {}).innerText || g.value);
+
+  const scan = () => {
+    const out = []; const seen = new Set();
+    for (const el of document.querySelectorAll('input, select, textarea')) {
+      const type = (el.type || el.tagName).toLowerCase();
+      if (['hidden', 'submit', 'button', 'search', 'password', 'image', 'reset'].includes(type)) continue;
+      if (type !== 'file' && !vis(el)) continue;
+      if (el.getAttribute('aria-hidden') === 'true') continue;
+      if (!el.dataset.automa) el.dataset.automa = String(++n);
+      const ref = el.dataset.automa;
+      const f = { ref, tag: el.tagName.toLowerCase(), type, name: el.name || '', id: el.id || '',
+        label: txt(labelFor(el)), role: el.getAttribute('role') || '', value: el.value || '', options: [] };
+      if (el.tagName === 'SELECT') {
+        f.options = [...el.options].map((o) => txt(o.text)).filter((t) => t && !/^select/i.test(t));
+        f.value = el.selectedIndex > 0 ? txt(el.options[el.selectedIndex].text) : '';
+      }
+      if (el.getAttribute('data-automation-id') === 'searchBox') { // Workday type-to-search list (school, country code, source)
+        f.role = 'combobox'; f.wd = 'prompt'; f.label = wdQuestion(el); f.value = promptChosen(el);
+      }
+      if (type === 'radio' || type === 'checkbox') {
+        if (el.name && seen.has(el.name)) continue;
+        seen.add(el.name);
+        const group = el.name ? [...document.querySelectorAll('input[name="' + CSS.escape(el.name) + '"]')] : [el];
+        group.forEach((g) => g.setAttribute('data-automa-opt', ref));
+        f.options = group.map(optLabel);
+        const on = group.find((g) => g.checked);
+        f.value = on ? optLabel(on) : '';
+        const fs = el.closest('fieldset'); const lg = fs && fs.querySelector('legend');
+        if (lg) f.label = txt(lg.innerText);
+        else if (!f.label || f.options.some((o) => o && f.label.startsWith(o))) f.label = groupLabel(group) || f.label;
+      }
+      out.push(f);
+    }
+    for (const box of document.querySelectorAll('.ashby-application-form-input-yesno')) { // Ashby Yes/No buttons
+      const entry = box.closest('.ashby-application-form-field-entry');
+      const btns = [...box.querySelectorAll('button')];
+      if (!box.dataset.automa) box.dataset.automa = String(++n);
+      btns.forEach((b) => b.setAttribute('data-automa-opt', box.dataset.automa));
+      const on = btns.find((b) => b.getAttribute('aria-pressed') === 'true');
+      out.push({ ref: box.dataset.automa, tag: 'input', type: 'radio', name: '', id: '', role: '',
+        label: txt(entry && entry.querySelector('label') ? entry.querySelector('label').innerText : ''),
+        value: on ? txt(on.innerText) : '', options: btns.map((b) => txt(b.innerText)) });
+    }
+    for (const b of isWD ? wdButtons() : []) { // Workday dropdowns are buttons; their options were read by loadOptions()
+      if (!b.dataset.automa) b.dataset.automa = String(++n);
+      out.push({ ref: b.dataset.automa, tag: 'select', type: 'select-one', name: '', id: b.id || '', role: 'listbox',
+        wd: 'list', label: wdQuestion(b), value: wdValue(b), options: JSON.parse(b.dataset.automaOpts || '[]') });
+    }
+    return out;
+  };
+
+  const setValue = (el, v) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); // React-controlled inputs ignore el.value = v
+    ['input', 'change', 'blur'].forEach((e) => el.dispatchEvent(new Event(e, { bubbles: true })));
+  };
+  const mark = (el, color) => { el.style.outline = '2px solid ' + color; el.style.outlineOffset = '1px'; };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const typeText = (el, v) => { // no blur: it would close the suggestion list
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const first = (o) => txt((o.innerText || o.text || '').split('\n')[0]).toLowerCase();
+  // the option that IS this answer: exact, or the answer plus a qualifier ("Computer Science (B.S.)");
+  // never a longer option that merely contains it ("No" inside "None").
+  const matchOpt = (opts, v) => {
+    const w = txt(v).toLowerCase();
+    const exact = opts.find((o) => first(o) === w);
+    if (exact) return exact;
+    const starts = opts.filter((o) => first(o).startsWith(w) && !/[a-z0-9]/i.test(first(o).charAt(w.length)));
+    const home = (o) => (/united states|california/i.test(o.innerText || o.text || '') ? 1 : 0);
+    starts.sort((a, b) => home(b) - home(a) || first(a).length - first(b).length);
+    return starts[0];
+  };
+  const listOf = (el) => {
+    const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+    const box = id && document.getElementById(id);
+    return [...(box || document).querySelectorAll('[role=option]')].filter(vis);
+  };
+  const DEGREE = [['mba', /\bm\.?b\.?a\b|business administration/i], ['phd', /\bph\.?\s?d|doctor of philosophy|doctoral/i],
+    ['master', /\bmaster'?s?\b|\bm\.?\s?[sa]\b|\bgraduate/i], ['bachelor', /\bbachelor'?s?\b|\bb\.?\s?[sa]\b|undergrad/i]];
+  const isCombo = (el, f) => f.role === 'combobox' || !!el.getAttribute('aria-autocomplete');
+  const chosen = (el) => {
+    const box = el.closest('[class*="control"]');
+    const sv = box && box.querySelector('[class*="singleValue"], [class*="single-value"]');
+    return sv ? txt(sv.innerText) : '';
+  };
+  const tap = (node) => { // a scripted focus() doesn't open react-select; a full tap sequence does
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      node.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, view: window }));
+    }
+  };
+  // Search dropdown: your answer, else your own entry where allowed, else Other (never for a major).
+  const choose = async (el, v, kind) => {
+    const control = el.closest('[class*="control"]') || el;
+    const search = async (t) => {
+      if (el.getAttribute('aria-expanded') !== 'true') { tap(control); await sleep(300); }
+      typeText(el, t); await sleep(1200); return listOf(el);
+    };
+    let opts = await search(v);
+    let o = matchOpt(opts, v) || opts.find((x) => /^\s*(create|add|use|enter|select)\b/i.test(x.innerText)
+      && x.innerText.toLowerCase().includes(txt(v).toLowerCase()));
+    const yes = /^\s*yes\s*$/i.test(v);
+    const level = kind === 'degree' && DEGREE.find(([, rx]) => rx.test(v));
+    if (!o && (yes || level)) {
+      opts = await search('');
+      o = yes ? opts.find((x) => /^\s*(yes|i (agree|acknowledge|understand|certify|consent|confirm|accept))\b/i.test(first(x)))
+        : opts.find((x) => level[1].test(first(x)));
+    }
+    const parts = v.split(/\s*(?:\+|\/|&|\band\b)\s*/).filter((p) => p.trim());
+    if (!o && parts.length > 1) { opts = await search(parts[0]); o = matchOpt(opts, parts[0]); }
+    if (!o && !['major', 'major2', 'degree'].includes(kind)) {
+      for (const t of ['Other', 'Not Listed', 'None']) {
+        opts = await search(t);
+        o = opts.find((x) => /^\s*(other|not listed|none of the above|n\/?a)\s*([-:(\/].*)?$/i.test(first(x)));
+        if (o) break;
+      }
+    }
+    if (!o) { typeText(el, ''); return false; }
+    o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    o.click();
+    await sleep(400);
+    return true;
+  };
+
+  // ---------- Workday widgets: dropdown buttons ("Select One") and search prompts ----------
+  const isWD = /myworkdayjobs\.com|myworkdaysite\.com|workday\.com/i.test(location.hostname);
+  const wdQuestion = (el) => {
+    let t = txt(labelFor(el));
+    if (!t || t === txt(el.innerText)) t = txt(el.getAttribute('aria-label') || '');
+    return t.replace(/\b(select one|required)\b/gi, ' ').replace(/[*✱]/g, '').replace(/\s+/g, ' ').trim();
+  };
+  const wdButtons = () => [...document.querySelectorAll('button[aria-haspopup="listbox"]')].filter(vis);
+  const wdValue = (b) => { const t = txt(b.innerText); return /^select one$/i.test(t) ? '' : t; };
+  const fieldBox = (el) => el.closest('[data-automation-id^="formField"]') || el.parentElement?.parentElement?.parentElement || el;
+  const promptChosen = (el) => [...fieldBox(el).querySelectorAll('[data-automation-id="selectedItem"]')].map((x) => txt(x.innerText)).join(', ');
+  const popupOptions = () => [...document.querySelectorAll('[role="listbox"] [role="option"], [data-automation-id="promptOption"]')].filter(vis);
+  const key = (el, k, code) => { for (const t of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(t, { key: k, code: k, keyCode: code, which: code, bubbles: true, cancelable: true })); };
+  const closePopup = async (el) => {
+    key(document.activeElement || el, 'Escape', 27); await sleep(250);
+    if (el.getAttribute('aria-expanded') === 'true') { tap(el); await sleep(250); }
+  };
+  const openList = async (b) => { if (b.getAttribute('aria-expanded') !== 'true') { tap(b); await sleep(500); } return popupOptions(); };
+  const optText = (o) => txt((o.innerText || '').split('\n')[0]);
+  const loadOptions = async () => { // a Workday list's options only exist while it is open
+    for (const b of wdButtons()) {
+      if (b.dataset.automaOpts) continue;
+      const opts = (await openList(b)).map(optText).filter((t) => t && !/^select one$/i.test(t));
+      b.dataset.automaOpts = JSON.stringify(opts);
+      await closePopup(b);
+    }
+  };
+  const byLevel = (kind, v) => kind === 'degree' && DEGREE.find(([, rx]) => rx.test(v));
+  const pickList = async (b, v, kind) => {
+    const opts = await openList(b);
+    const lv = byLevel(kind, v);
+    const o = matchOpt(opts, v) || (lv && opts.find((x) => lv[1].test(first(x))));
+    if (!o) return false;
+    tap(o); await sleep(500);
+    return !!wdValue(b);
+  };
+  const pickPrompt = async (inp, v, kind) => {
+    const tries = [v, ...v.split(/\s*(?:\+|\/|&|,|\band\b)\s*/).filter((p) => p.trim() && p !== v)];
+    for (const t of tries) {
+      inp.focus(); tap(inp); typeText(inp, t); key(inp, 'Enter', 13);
+      await sleep(1500);
+      const opts = popupOptions().filter((o) => !/^no (items|results|matches)/i.test(optText(o)));
+      const lv = byLevel(kind, t);
+      let o = matchOpt(opts, t) || (lv && opts.find((x) => lv[1].test(first(x))));
+      if (!o && opts.length === 1 && first(opts[0]).includes(txt(t).toLowerCase())) o = opts[0];
+      if (o) { tap(o.querySelector('input[type=radio], input[type=checkbox]') || o); await sleep(700); if (promptChosen(inp)) return true; }
+    }
+    typeText(inp, '');
+    return false;
+  };
+
+  const fill = async (values, kinds) => {
+    let filled = 0, blank = 0;
+    const later = [];
+    for (const f of scan()) {
+      const el = document.querySelector('[data-automa="' + f.ref + '"]');
+      const v = values[f.ref];
+      if (!el || f.type === 'file') continue;
+      if ((isCombo(el, f) && el.tagName === 'INPUT') || f.wd) { later.push([f, el, v]); continue; } // one list open at a time
+      if (!v) { if (!f.value) { blank++; mark(el, '#F5B342'); } continue; }
+      try {
+        if (f.type === 'radio' || f.type === 'checkbox') {
+          const opts = [...document.querySelectorAll('[data-automa-opt="' + f.ref + '"]')];
+          const i = f.options.findIndex((o) => o.toLowerCase() === v.toLowerCase());
+          if (i < 0) throw new Error('no option');
+          if (!opts[i].checked && opts[i].getAttribute('aria-pressed') !== 'true') opts[i].click();
+        } else if (el.tagName === 'SELECT') {
+          const o = matchOpt([...el.options], v);
+          if (!o) throw new Error('no option');
+          setValue(el, o.value);
+        } else if (!el.value) {
+          setValue(el, v);
+        } else continue; // never overwrite what's already there
+        filled++; mark(el, '#3DDC97');
+      } catch (e) { blank++; mark(el, '#F5B342'); }
+    }
+    for (const [f, el, v] of later) {
+      if (f.wd === 'list' ? wdValue(el) : f.wd === 'prompt' ? promptChosen(el) : chosen(el)) continue; // never overwrite
+      let ok = false;
+      const kind = (kinds || {})[f.ref];
+      try {
+        ok = !!v && await (f.wd === 'list' ? pickList(el, v, kind) : f.wd === 'prompt' ? pickPrompt(el, v, kind) : choose(el, v, kind));
+      } catch (e) { ok = false; }
+      if (f.wd) await closePopup(el); else document.body.click(); // close the list before the next one
+      if (ok) { filled++; mark(el, '#3DDC97'); } else { blank++; mark(el, '#F5B342'); }
+    }
+    return { filled, blank };
+  };
+
+  const attach = (b64, name) => {
+    const inputs = [...document.querySelectorAll('input[type=file]')];
+    const input = inputs.find((i) => /resume|cv/i.test(labelFor(i) + ' ' + i.name + ' ' + i.id)) || inputs[0];
+    if (!input) return { ok: false };
+    const bin = atob(b64); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], name, { type: 'application/pdf' }));
+    input.files = dt.files;
+    ['input', 'change'].forEach((e) => input.dispatchEvent(new Event(e, { bubbles: true })));
+    mark(input.closest('div') || input, '#3DDC97');
+    return { ok: true };
+  };
+
+  // ---------- Workday "My Experience": rewrite the entries from your resume ----------
+  // Workday's resume parser scrambles jobs (wrong companies, split entries). This replaces every Work
+  // Experience entry with your resume's, in order (adding or deleting entries to match), then fills
+  // education, languages and websites.
+  const wdText = (n) => txt(n && (n.innerText || n.textContent));
+  const wdLabelled = (scope, rx) => { // the field whose label matches, inside this entry only
+    for (const l of scope.querySelectorAll('label, legend, [data-automation-id="formLabel"]')) {
+      if (!rx.test(wdText(l).replace(/[*✱]/g, '').trim())) continue;
+      const byFor = l.htmlFor && document.getElementById(l.htmlFor);
+      if (byFor && scope.contains(byFor)) return byFor;
+      const box = l.closest('[data-automation-id^="formField"]') || l.parentElement?.parentElement;
+      const f = box && box.querySelector('input:not([type=hidden]), textarea, button[aria-haspopup]');
+      if (f) return f;
+    }
+    return null;
+  };
+  const wdField = (scope, ids, rx) => {
+    for (const id of ids) { const e = scope.querySelector(`[data-automation-id="${id}"]`); if (e) return e.matches('input,textarea,button') ? e : e.querySelector('input,textarea'); }
+    return wdLabelled(scope, rx);
+  };
+  const keyType = async (el, s) => { // date boxes react to key presses, not to a set value
+    el.focus(); el.click();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    for (const ch of s) {
+      const o = { key: ch, code: 'Digit' + ch, keyCode: 48 + +ch, which: 48 + +ch, bubbles: true, cancelable: true };
+      const before = el.value;
+      el.dispatchEvent(new KeyboardEvent('keydown', o));
+      el.dispatchEvent(new KeyboardEvent('keypress', o));
+      if (el.value === before) { // the page didn't take the key itself: type it in
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, before + ch);
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
+      }
+      el.dispatchEvent(new KeyboardEvent('keyup', o));
+      await sleep(40);
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+  const setDate = async (scope, rx, ids, d, report, what) => {
+    if (!d) return;
+    let box = null;
+    for (const id of ids) { box = scope.querySelector(`[data-automation-id="${id}"]`); if (box) break; }
+    if (!box) { const f = wdLabelled(scope, rx); box = f && (f.closest('[data-automation-id^="formField"]') || f.parentElement?.parentElement); }
+    if (!box) { report.miss.push(what); return; }
+    const month = box.querySelector('[data-automation-id="dateSectionMonth-input"], input[aria-label*="Month" i]');
+    const year = box.querySelector('[data-automation-id="dateSectionYear-input"], input[aria-label*="Year" i]');
+    let ok = true;
+    if (month && d.month) { await keyType(month, String(d.month)); ok = ok && +month.value === d.month; }
+    if (year) { await keyType(year, String(d.year)); ok = ok && +year.value === d.year; }
+    if (!year && !month) ok = false;
+    (ok ? report.done : report.miss).push(what);
+  };
+  const setText = (el, v, report, what) => {
+    if (!el) { report.miss.push(what); return; }
+    setValue(el, v); mark(el, '#3DDC97'); report.done.push(what);
+  };
+  const isTitle = (e) => e.getAttribute('data-automation-id') === 'jobTitle' || /^job title/i.test(txt(labelFor(e)).replace(/[*✱]/g, ''));
+  const workPanels = () => {
+    const titles = [...document.querySelectorAll('input')].filter((e) => vis(e) && isTitle(e));
+    return titles.map((t) => { // the biggest box around this job title that holds no other job title or school
+      let p = t;
+      while (p.parentElement && p.parentElement !== document.body) {
+        const up = p.parentElement;
+        const n = [...up.querySelectorAll('input')].filter(isTitle).length;
+        if (n > 1 || /education|school or university/i.test(wdText(up.querySelector('h2,h3,h4,label')) + ' ' + (wdLabelled(up, /^school/i) ? 'school' : ''))) break;
+        p = up;
+      }
+      return p;
+    });
+  };
+  const btnIn = (scope, rx) => [...scope.querySelectorAll('button')].find((b) => vis(b) && rx.test(txt(b.innerText) || b.getAttribute('aria-label') || ''));
+  const addWorkButton = () => {
+    const btns = [...document.querySelectorAll('button')].filter(vis);
+    return btns.find((b) => /add.*work experience/i.test(b.getAttribute('aria-label') || '')) ||
+      btns.find((b) => /^add( another)?$/i.test(txt(b.innerText)) && /work experience/i.test(wdText(b.closest('[role=group], section, fieldset, div[data-automation-id]')) || '') &&
+        !/school or university/i.test(wdText(b.closest('[role=group], section, fieldset')) || ''));
+  };
+
+  const fieldsIn = (scope, rx) => { // every field in scope whose label matches (an entry can repeat a section)
+    const out = [];
+    for (const l of scope.querySelectorAll('label, legend, [data-automation-id="formLabel"]')) {
+      if (!rx.test(wdText(l).replace(/[*✱]/g, '').trim())) continue;
+      const byFor = l.htmlFor && document.getElementById(l.htmlFor);
+      let f = byFor && scope.contains(byFor) && byFor.matches('input, textarea, button') ? byFor : null;
+      if (!f) { const box = l.closest('[data-automation-id^="formField"]') || l.parentElement?.parentElement; f = box && box.querySelector('input:not([type=hidden]), textarea, button[aria-haspopup]'); }
+      if (f && vis(f) && !out.includes(f)) out.push(f);
+    }
+    return out;
+  };
+  const firstIn = (scope, rx) => fieldsIn(scope, rx)[0] || null;
+  const sectionOf = (rx) => { // the box around a heading like "Education" that holds its entries and its Add button
+    for (const hd of document.querySelectorAll('h2, h3, h4, h5, legend, [role=heading], [data-automation-id*="Heading"]')) {
+      if (!vis(hd) || !rx.test(wdText(hd))) continue;
+      let p = hd;
+      for (let i = 0; i < 6 && p.parentElement && p.parentElement !== document.body; i++) {
+        p = p.parentElement;
+        if (btnIn(p, /^add( another)?$/i) || p.querySelector('input, textarea, button[aria-haspopup]')) return p;
+      }
+    }
+    return null;
+  };
+  const rowsIn = (sec, rx) => fieldsIn(sec, rx).map((k) => { // the biggest box around each entry's key field
+    let p = k;
+    while (p.parentElement && p.parentElement !== sec && fieldsIn(p.parentElement, rx).length <= 1) p = p.parentElement;
+    return p;
+  });
+  const ensureRows = async (sec, rx, want, report, what) => {
+    let rows = rowsIn(sec, rx);
+    for (let g = 0; rows.length < want && g < 4; g++) {
+      const add = btnIn(sec, /^add( another)?$/i); if (!add) break;
+      tap(add); await sleep(1100); rows = rowsIn(sec, rx);
+    }
+    if (rows.length < want) report.miss.push(`${what} entry`);
+    return rows;
+  };
+  const put = async (el, v, report, what, kind) => { // any Workday field: text, list button, search prompt
+    if (!v) return;
+    if (!el) { report.miss.push(what); return; }
+    let ok;
+    if (el.tagName === 'BUTTON') { ok = !!wdValue(el) || await pickList(el, v, kind); await closePopup(el); }
+    else if (el.getAttribute('data-automation-id') === 'searchBox') { ok = !!promptChosen(el) || await pickPrompt(el, v, kind); await closePopup(el); }
+    else { setValue(el, v); ok = true; }
+    if (ok) mark(fieldBox(el), '#3DDC97');
+    (ok ? report.done : report.miss).push(what);
+  };
+  const LEVELS = { native: [/native|bilingual|mother/i, /fluent|expert|excellent|advanced|proficient/i],
+    fluent: [/fluent|full professional/i, /advanced|expert|excellent|proficient/i, /native|bilingual/i] };
+  const bestLevel = (opts, level) => {
+    for (const rx of LEVELS[level] || LEVELS.fluent) { const o = opts.find((x) => rx.test(optText(x))); if (o) return o; }
+    return null;
+  };
+
+  const workday = async (h) => {
+    const report = { done: [], miss: [] };
+    const jobs = h.experience || [];
+    let panels = workPanels();
+    while (panels.length > jobs.length) { // delete extras from the bottom
+      const del = btnIn(panels[panels.length - 1], /^delete$|delete/i);
+      if (!del) break;
+      tap(del); del.click(); await sleep(900);
+      const next = workPanels(); if (next.length === panels.length) break; panels = next;
+    }
+    for (let guard = 0; panels.length < jobs.length && guard < 6; guard++) {
+      const add = addWorkButton(); if (!add) break;
+      add.click(); await sleep(1100); panels = workPanels();
+    }
+    if (panels.length !== jobs.length) report.miss.push(`entry count (page has ${panels.length}, resume has ${jobs.length})`);
+    for (let i = 0; i < Math.min(panels.length, jobs.length); i++) {
+      const p = panels[i], j = jobs[i], tag = `job ${i + 1}`;
+      setText(wdField(p, ['jobTitle'], /^job title/i), j.title, report, `${tag} title`);
+      setText(wdField(p, ['company'], /^company/i), j.company, report, `${tag} company`);
+      const loc = wdField(p, ['location'], /^location/i); if (loc && j.location) setText(loc, j.location, report, `${tag} location`);
+      const cur = wdField(p, ['currentlyWorkHere'], /currently work here/i);
+      if (cur && cur.type === 'checkbox' && cur.checked !== !!j.current) { cur.click(); await sleep(300); }
+      await setDate(p, /^from/i, ['formField-startDate'], j.start, report, `${tag} from`);
+      if (!j.current) await setDate(p, /^to\b/i, ['formField-endDate'], j.end, report, `${tag} to`);
+      const desc = (j.description || (j.bullets || []).map((b) => '• ' + b).join('\n')).slice(0, 2000);
+      if (desc) setText(wdField(p, ['description'], /role description|description/i), desc, report, `${tag} description`);
+    }
+    // Education: school, degree, field of study, GPA and years (Workday often parses the end year as the start year)
+    const ed = (h.education || [])[0];
+    const edSec = sectionOf(/^education$/i);
+    if (ed && edSec) {
+      const SCHOOL = /^school or university|^school\b|^university|^institution/i;
+      const row = (await ensureRows(edSec, SCHOOL, 1, report, 'education'))[0];
+      if (row) {
+        await put(firstIn(row, SCHOOL), ed.school, report, 'school', 'school');
+        await put(firstIn(row, /^degree/i), ed.degree, report, 'degree', 'degree');
+        await put(firstIn(row, /^field of study|^major|^discipline/i), (ed.majors || [])[0], report, 'field of study', 'major');
+        const gpa = firstIn(row, /^(overall result|gpa)/i);
+        if (gpa && ed.gpa) setText(gpa, ed.gpa, report, 'GPA');
+        await setDate(row, /^from/i, ['formField-firstYearAttended'], ed.start && { year: ed.start.year }, report, 'education from');
+        await setDate(row, /^to/i, ['formField-lastYearAttended'], ed.end && { year: ed.end.year }, report, 'education to');
+      }
+    }
+    // Languages: one entry per language, the "fluent" box, and every proficiency list
+    const langs = h.languages || [];
+    const lSec = sectionOf(/^languages?$/i);
+    if (langs.length && lSec) {
+      const LANG = /^language$/i;
+      const rows = await ensureRows(lSec, LANG, langs.length, report, 'languages');
+      for (let i = 0; i < Math.min(rows.length, langs.length); i++) {
+        const r = rows[i], L = langs[i];
+        await put(firstIn(r, LANG), L.language, report, L.language, 'language');
+        const fl = firstIn(r, /fluent/i);
+        if (fl && fl.type === 'checkbox' && !!L.fluent !== fl.checked) { tap(fl); await sleep(300); }
+        for (const p of fieldsIn(r, /^(comprehension|overall|reading|speaking|writing|proficiency|level)/i)) {
+          if (p.tagName !== 'BUTTON' || wdValue(p)) continue;
+          const o = bestLevel(await openList(p), L.level);
+          if (o) { tap(o); await sleep(400); }
+          await closePopup(p);
+          (o ? report.done : report.miss).push(`${L.language} ${wdQuestion(p).toLowerCase()}`);
+        }
+      }
+    }
+    // Websites: your site and GitHub, unless they're already there (LinkedIn has its own question)
+    const links = h.links || {};
+    const wSec = sectionOf(/^websites?$/i);
+    if (wSec) {
+      const norm = (u) => (u || '').trim().replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+      const have = new Set(fieldsIn(wSec, /^url/i).map((u) => norm(u.value)));
+      for (const u of [links.website, links.github].filter((x) => x && !have.has(norm(x)))) {
+        let box = fieldsIn(wSec, /^url/i).find((x) => !x.value);
+        if (!box) { const add = btnIn(wSec, /^add( another)?$/i); if (!add) break; tap(add); await sleep(1000); box = fieldsIn(wSec, /^url/i).find((x) => !x.value); }
+        if (box) setText(box, u, report, 'website ' + norm(u)); else report.miss.push('website ' + norm(u));
+      }
+    }
+    return report;
+  };
+
+  // ---------- "Draft from my stories" under each essay question ----------
+  const ESSAYISH = /\b(why|describe|tell us|explain|what|how|share|example|interest\w*|motivat\w*|challenge|project|cover letter|anything else|additional|yourself)\b/i;
+  const NOT_ESSAY = /^(role |job )?description$|^(street )?address|^comments?$|^notes?$/i;
+  const essayLabel = (el) => txt(isWD ? wdQuestion(el) : labelFor(el)).replace(/[*✱]/g, '').trim();
+  const isEssay = (el) => { const l = essayLabel(el); return vis(el) && !!l && !NOT_ESSAY.test(l) && (ESSAYISH.test(l) || l.length > 40); };
+  const limits = (el, label) => { // "in 150 words", "150-200 words", "max 1000 characters", or the box's maxlength
+    const w = label.match(/(?:\d{2,4}\s*(?:-|–|to)\s*)?(\d{2,4})\s*words?\b/i);
+    const ch = label.match(/(\d{3,5})\s*char/i);
+    const chars = el.maxLength > 0 ? el.maxLength : ch ? +ch[1] : 0;
+    return { words: w ? +w[1] : chars ? Math.max(30, Math.floor(chars / 6.5)) : 150, chars };
+  };
+  const putEssay = (el, text) => { const { chars } = limits(el, essayLabel(el)); setValue(el, chars ? text.slice(0, chars) : text); mark(el, '#3DDC97'); };
+  const BTN = '✎ Draft from my stories';
+  const essayButtons = () => {
+    let n = 0;
+    for (const el of document.querySelectorAll('textarea')) {
+      if (el.dataset.automaEssay || !isEssay(el)) continue;
+      el.dataset.automaEssay = String(++n + Date.now());
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = BTN; b.title = 'Automa: write an answer from your resume, projects and story bank';
+      b.style.cssText = 'display:inline-block;margin:6px 0;padding:5px 10px;border:1px solid #8B7CFF;border-radius:6px;background:#F3F1FF;color:#4B3FD1;font:600 12px system-ui,sans-serif;cursor:pointer';
+      b.addEventListener('click', async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (el.value.trim() && !confirm('Replace what is in this box with a new draft?')) return;
+        b.disabled = true; b.textContent = 'Drafting…';
+        const label = essayLabel(el);
+        const r = await Promise.race([ // never stuck on "Drafting…": the laptop or the extension may not answer
+          chrome.runtime.sendMessage({ action: 'draftEssay', question: label, word_limit: limits(el, label).words, page: job() }),
+          new Promise((res) => setTimeout(() => res({ error: 'No answer in 4 minutes. Is the laptop awake?' }), 240000)),
+        ]).catch((er) => ({ error: /context invalidated/i.test(er.message) ? 'Automa was reloaded: refresh this page' : er.message }));
+        b.disabled = false;
+        if (!r || r.error || !r.draft) { b.textContent = '⚠ ' + ((r && r.error) || 'No draft') + ' · try again'; return; }
+        b.textContent = BTN; putEssay(el, r.draft);
+      });
+      el.insertAdjacentElement('afterend', b);
+    }
+    return n;
+  };
+  const essayList = () => { essayButtons(); return [...document.querySelectorAll('textarea[data-automa-essay]')]
+    .filter((el) => vis(el) && !el.value.trim()).map((el) => { const label = essayLabel(el); return { id: el.dataset.automaEssay, label, words: limits(el, label).words }; }); };
+
+  const job = () => ({ url: location.href, page_title: txt(document.title).slice(0, 300),
+    title: txt((document.querySelector('h1') || {}).innerText || document.title).slice(0, 160),
+    company: txt((document.querySelector('meta[property="og:site_name"]') || {}).content || ''),
+    description: txt((document.querySelector('main') || document.body).innerText).slice(0, 20000) });
+
+  chrome.runtime.onMessage.addListener((m, _sender, reply) => {
+    if (m.cmd === 'scan') { (isWD ? loadOptions() : Promise.resolve()).catch(() => {}).then(() => reply({ fields: scan(), url: location.href })); return true; }
+    else if (m.cmd === 'fill') { fill(m.values, m.kinds).then(reply); return true; }
+    else if (m.cmd === 'attach') reply(attach(m.b64, m.name));
+    else if (m.cmd === 'job') reply(job());
+    else if (m.cmd === 'closed') { // "No longer accepting applications" / LinkedIn's "Not currently accepting applications"
+      const t = (document.body ? document.body.innerText : '').slice(0, 6000);
+      reply({ closed: /\b(no longer|not currently|not) accepting (applications|candidates)\b|position has been filled|this (job|position|posting) (is|has) (now )?(closed|expired|been filled)|\bjob (is )?closed\b|application deadline has passed/i.test(t)
+        // a taken-down posting: Greenhouse "Not found" / "The job you are looking for is no longer open", 404 pages
+        || /\b(job|page|posting|position) (was )?not found\b|the (job|page|position|posting) you('re| are) looking for/i.test(t)
+        || /^\s*(404\b[^\n]*\n?\s*)?not found\b/i.test(t) });
+    }
+    else if (m.cmd === 'essayButtons') reply({ n: essayButtons() });
+    else if (m.cmd === 'essayList') reply({ items: essayList(), page: job() });
+    else if (m.cmd === 'setEssay') { const el = document.querySelector(`textarea[data-automa-essay="${m.id}"]`); if (el && !el.value.trim()) putEssay(el, m.text); reply({ ok: !!el }); }
+    else if (m.cmd === 'hasWorkday') reply({ ok: workPanels().length > 0 || !!addWorkButton() || !!sectionOf(/^(work experience|education|languages?|websites?)$/i) });
+    else if (m.cmd === 'workday') { workday(m.history).then(reply, (e) => reply({ done: [], miss: ['error: ' + e.message] })); return true; }
+  });
+})();
