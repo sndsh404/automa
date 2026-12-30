@@ -109,6 +109,20 @@ def conn():
         c.close()
 
 
+def update_draft(job_id: str, change, statuses: tuple = ("needs_review", "failed")) -> bool:
+    """Read, change(draft) and write one application's draft in a single transaction, so background essays and your
+    edits from the phone never overwrite each other. False: no such application, or it is no longer in review."""
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        r = c.execute("SELECT status, draft FROM applications WHERE job_id=?", (job_id,)).fetchone()
+        if not r or r["status"] not in statuses:
+            return False
+        draft = json.loads(r["draft"] or "{}")
+        change(draft)
+        c.execute("UPDATE applications SET draft=? WHERE job_id=?", (json.dumps(draft), job_id))
+    return True
+
+
 def init():
     with conn() as c:
         c.execute("PRAGMA journal_mode=WAL")  # the phone's reads and swipes never wait behind a long rescore

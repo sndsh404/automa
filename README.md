@@ -75,7 +75,9 @@ removes the busywork, so you can spend your time on the applications that count.
 **🔒 Private by design**
 - Everything runs on **your laptop**: profile, resume, answers and database. Use a **free local model**
   ([Ollama](https://ollama.com)) or any OpenAI-compatible API (Gemini, OpenAI, OpenRouter, Grok, Kimi). Matching,
-  form filling and answer memory never call an AI model at all.
+  form filling and answer memory never get an answer from an AI model.
+- One **opt-in exception**: the essay humanizer (`HUMANIZER_ACTOR`, off by default) sends each essay draft to a
+  third-party Apify actor.
 
 ## How it works
 
@@ -125,7 +127,9 @@ flowchart LR
    with an API model, because small local models invent claims). The form is filled in a hidden browser and
    **never submitted**.
 4. **Review on the phone:** every field shows its value and its source. **View & edit filled form** shows the whole
-   application with a screenshot of the page. Draft essays from your story bank.
+   application with a screenshot of the page. Essays are written ahead from your story bank within the form's limit
+   (or it asks you for a missing detail), and each one needs your **Looks good** before Submit unlocks. If the form
+   says not to use AI, nothing is written ahead and you get a warning.
 5. **Approve & submit:** the server re-fills exactly what you approved and submits it. Your edits go into memory.
 6. **Track:** Gmail sync reads recruiting emails every 30 minutes and updates the tracker.
 
@@ -167,6 +171,7 @@ Only resume tailoring, essay drafts, outreach messages and idea lists use it, pl
 | Handshake, YC Work at a Startup, hiring.cafe | Apify actors | `APIFY_TOKEN` |
 | Google Jobs | SerpApi, daily | `SERPAPI_KEY` (free plan) |
 | Your GitHub repos | GitHub API, used for matching and essay context | optional `GITHUB_TOKEN` |
+| Essay humanizer (off by default) | Apify actor, once per essay draft; sends the essay text to a third party | `HUMANIZER_ACTOR` + `HUMANIZER_APIFY_TOKEN` |
 | Anything else | paste the posting's link, or browse inside the app and tap **Add job** | nothing |
 | Your Gmail | IMAP, read-only, every 30 minutes | `GMAIL_APP_PASSWORD` |
 

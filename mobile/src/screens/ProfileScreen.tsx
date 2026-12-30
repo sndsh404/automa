@@ -8,16 +8,19 @@ export default function ProfileScreen({ onConnected }: { onConnected: () => void
   const [conn, setConn] = useState({ server: '', token: '' });
   const [profile, setProfile] = useState<any>(null);
   const [answers, setAnswers] = useState<any[]>([]);
+  const [samples, setSamples] = useState<string[]>([]);
   const [stories, setStories] = useState<{ title: string; text: string }[]>([]);
   const [upcoming, setUpcoming] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
 
   const load = useCallback(async () => {
     try {
-      const [p, a, st, up] = await Promise.all([api.profile(), api.answers(), api.stories(), api.upcoming()]);
+      const [p, a, st, up, sm] = await Promise.all([
+        api.profile(), api.answers(), api.stories(), api.upcoming(), api.samples().catch(() => [])]);
       setProfile(p);
       setAnswers(a);
       setStories(st);
+      setSamples(sm);
       setUpcoming(up);
       setMsg('');
     } catch (e: any) {
@@ -118,6 +121,18 @@ export default function ProfileScreen({ onConnected }: { onConnected: () => void
               <Btn ghost label="+ Story" onPress={() => setStories([...stories, { title: '', text: '' }])} />
               <Btn label="Save stories" onPress={() => api.saveStories(stories).then(() => setMsg('Stories saved'))} />
             </View>
+          </Section>
+
+          <Section title="Your writing (so essays sound like you)">
+            <Text style={s.note}>
+              Paste two or three things you wrote yourself, a paragraph or more each. Essay drafts copy the voice, never the facts.
+            </Text>
+            {[0, 1, 2].map((i) => (
+              <TextInput key={i} style={[s.input, { minHeight: 90 }]} multiline value={samples[i] ?? ''}
+                placeholder={`Sample ${i + 1}`} placeholderTextColor={c.dim} maxLength={3000}
+                onChangeText={(v) => setSamples([0, 1, 2].map((j) => (j === i ? v : samples[j] ?? '')))} />
+            ))}
+            <Btn label="Save samples" onPress={() => api.saveSamples(samples).then(() => setMsg('Writing samples saved'))} />
           </Section>
 
           <Section title="Upcoming programs">

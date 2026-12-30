@@ -33,6 +33,17 @@ export type InboxItem = {
   people?: number; // your LinkedIn connections at this company
 };
 
+/** An AI-written essay: the draft, the humanized version when there is one, or the questions it needs answered. */
+export type Essay = {
+  status: 'drafting' | 'ready' | 'needs_details' | 'failed';
+  draft?: string;
+  humanized?: string;
+  note?: string;
+  questions?: string[];
+  details?: string;
+  kept?: boolean; // the last Redo failed, so this is still the version you had
+};
+
 export type DraftField = {
   fkey: string;
   label: string;
@@ -46,7 +57,12 @@ export type DraftField = {
   error?: string;
   note?: string;
   help?: string; // the form's own hint under the question
+  essay?: Essay;
+  limits?: { words: number; chars: number }; // 0 = the form names none
 };
+
+/** What you typed (only where it differs from the draft) and the exact essay texts you approved, by field. */
+export type Edits = { values: Record<string, string>; confirmed: Record<string, string> };
 
 export type Draft = {
   job_id: string;
@@ -60,6 +76,9 @@ export type Draft = {
   fields: DraftField[];
   captcha: boolean;
   missing: number;
+  ai_ban?: string; // the form's own words, when it says not to use AI
+  humanizer?: boolean;
+  edits?: Edits;
   blocked: string[]; // required answers the form can't accept (e.g. your school isn't in its list, no "Other")
   resume: {
     changes: { what: string; before: string; after: string }[];
@@ -216,11 +235,19 @@ export const api = {
   explain: (jobId: string, fkey: string) =>
     call<{ help: string; explanation: string }>(
       `/applications/${encodeURIComponent(jobId)}/explain?fkey=${encodeURIComponent(fkey)}`),
-  approve: (jobId: string, values: Record<string, string>, use_master_resume: boolean, remember: boolean) =>
-    call(`/applications/${encodeURIComponent(jobId)}/approve`, body({ values, use_master_resume, remember })),
+  approve: (jobId: string, values: Record<string, string>, use_master_resume: boolean, remember: boolean,
+    confirmed: Record<string, string>) =>
+    call(`/applications/${encodeURIComponent(jobId)}/approve`, body({ values, use_master_resume, remember, confirmed })),
+  saveEdits: (jobId: string, edits: Edits) =>
+    call(`/applications/${encodeURIComponent(jobId)}/edits`, { method: 'PUT', body: JSON.stringify(edits) }),
   skip: (jobId: string) => call(`/applications/${encodeURIComponent(jobId)}/skip`, { method: 'POST' }),
-  essay: (jobId: string, fkey: string, word_limit = 150) =>
-    call<{ draft: string }>(`/applications/${encodeURIComponent(jobId)}/essay`, body({ fkey, word_limit })),
+  essayRedo: (jobId: string, fkey: string, details = '', ask = false) =>
+    call(`/applications/${encodeURIComponent(jobId)}/essay/redo`, body({ fkey, details, ask })),
+  essayState: (jobId: string, fkey: string) =>
+    call<{ value: string; source: DraftField['source']; essay?: Essay }>(
+      `/applications/${encodeURIComponent(jobId)}/essay?fkey=${encodeURIComponent(fkey)}`),
+  samples: () => call<string[]>('/writing-samples'),
+  saveSamples: (items: string[]) => call('/writing-samples', { method: 'PUT', body: JSON.stringify(items) }),
   addJob: (url: string, title = '', company = '', description = '', page_title = '') =>
     call<{ job_id: string; company: string; title: string }>('/jobs/manual', body({ url, title, company, description, page_title })),
   autofillResolve: (req: { job_id: string; company: string; fields: unknown[] }) =>

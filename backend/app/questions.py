@@ -26,6 +26,11 @@ PRIVATE = re.compile(
     r"citizen\w*|disab\w*|accommodations?|medical|health condition|pregnan\w*|relig\w*|"
     r"rac(e|es|ial|ism)|ethnic\w*|gender\w*|sexual\w*|lgbt\w*|queer|transgender|veterans?|criminal|convict\w*|felony|arrest\w*)\b", re.I)
 ROUTES = ("fact", "essay", "ask_user")
+# "I certify that I did not use AI", "Did you use AI to write these answers?": only you can say, even as a checkbox
+ABOUT_AI_USE = re.compile(
+    r"\b(certify|attest|confirm|acknowledge|declare|affirm|agree)\b.*\b(ai|artificial intelligence|chat ?gpt|llms?)\b|"
+    r"\b(use|used|using|help of|assistance of)\b.{0,40}\b(ai|artificial intelligence|chat ?gpt|llms?)\b.{0,60}"
+    r"\b(application|answers?|responses?|essays?|cover letter|questions?|assessment)\b", re.I)
 YOURS = ("essay", "ask_user")  # routes your own words answer: never a profile fact, saved per company
 
 SYSTEM = """You sort questions from job application forms. Do not answer the question. Choose one label:
@@ -46,6 +51,8 @@ def is_private(label: str) -> bool:
 
 def by_rules(label: str, kind: str, options: list[str] | None = None) -> str:
     """fact | essay | ask_user | unsure. No AI and no database."""
+    if kind != "file" and any(ABOUT_AI_USE.search(t) for t in (label, *(options or []))):
+        return "ask_user"
     if options or kind in ("select", "choice", "search", "file"):
         return "fact"
     key, sensitive = answers.canonical_key(label)

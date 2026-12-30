@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPExcepti
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import answers, applier, config, critic, db, events, essays, github, ideas, llm, mail, matching, network, notify, opportunities, pipeline, profile, questions, recruiter, sources, upcoming
+from . import answers, applier, config, critic, db, essay_flow, events, essays, github, ideas, llm, mail, matching, network, notify, opportunities, pipeline, profile, questions, recruiter, sources, upcoming
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 # httpx logs every request URL at INFO, and Apify / SerpApi put your API keys in the URL: keep them out of the log
@@ -602,15 +602,18 @@ def explain(job_id: str, fkey: str):
 def get_draft(job_id: str):
     a = _app(job_id)
     resume = a["draft"].get("resume", {})
+    essay_flow.settle(a["draft"])
     # Fields that were blank when the draft was made: fill them from answers you've given since.
     for f in a["draft"].get("fields", []):
-        if f["source"] == "blank" and f.get("answer_key") and f["kind"] != "file":
+        if f["source"] == "blank" and f.get("answer_key") and f["kind"] != "file" and not f.get("essay"):
             applier.refill(f, a["company"])
         route = questions.of_field(f)[0]
         if route in questions.YOURS:
             if f["source"] in ("memory", "profile"):  # an older draft put a profile fact here: show it, don't hide it
                 f.update(source="fuzzy", note="This may need your own words: automa filled in a profile fact.")
             f["route"] = route
+            if route == "essay" or f["kind"] == "textarea":
+                f["limits"] = essay_flow.limits_of(f)
             continue
         # "Role applying for": it's the posting's own title
         if f["source"] == "blank" and f["kind"] == "text" and re.search(
@@ -619,16 +622,29 @@ def get_draft(job_id: str):
     return {"job_id": job_id, "status": a["status"], "company": a["company"], "title": a["title"], "url": a["url"],
             "score": a["score"], "swipe": a["swipe"], "notes": a["notes"], "fields": a["draft"].get("fields", []),
             "captcha": a["draft"].get("captcha", False), "missing": a["draft"].get("missing", 0),
-            "blocked": a["draft"].get("blocked", []),
+            "blocked": a["draft"].get("blocked", []), "ai_ban": a["draft"].get("ai_ban", ""),
+            "humanizer": bool(essay_flow.humanizer()), "edits": a["draft"].get("edits") or {"values": {}, "confirmed": {}},
             "resume": {"changes": resume.get("changes", []), "pages": resume.get("pages"),
                        "fit_summary": resume.get("fit_summary", ""), "model": resume.get("model", "none"), "variant": resume.get("variant", "default"),
                        "has_master": bool(resume.get("master_pdf"))}}
+
+
+class Edits(BaseModel):
+    values: dict[str, str] = {}     # fkey -> your text, only where it differs from the draft
+    confirmed: dict[str, str] = {}  # fkey -> the exact essay text you tapped "Looks good" on
+
+
+@app.put("/applications/{job_id}/edits", dependencies=A)
+def save_edits(job_id: str, e: Edits):
+    """Keep what you typed and approved so far, so leaving the review screen loses nothing. Submits nothing."""
+    return {"ok": db.update_draft(job_id, lambda d: d.update(edits=e.model_dump()))}
 
 
 class Approval(BaseModel):
     values: dict[str, str]          # fkey -> final value (your edits included)
     use_master_resume: bool = False  # reject the tailored resume, send the original
     remember: bool = True            # save your edits to answer memory for next time
+    confirmed: dict[str, str] = {}   # fkey -> the essay text you tapped "Looks good" on
 
 
 @app.post("/applications/{job_id}/approve", dependencies=A)
@@ -651,14 +667,19 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
         raise HTTPException(422, "; ".join(
             (["Still empty: " + ", ".join(missing[:5])] if missing else []) +
             (["Not accepted by the site, please change: " + ", ".join(broken[:5])] if broken else [])))
+    unread = essay_flow.unconfirmed(draft, ap.values, ap.confirmed)
+    if unread:
+        raise HTTPException(422, 'Read each essay and tap "Looks good" first: ' + ", ".join(unread[:5])
+                            + ". (No such button? Update the app.)")
     if ap.remember:
         for k, v in ap.values.items():
             f = by_key.get(k)
-            if f and f.get("answer_key") and v.strip() and f["kind"] != "file" and v != f.get("value"):
+            if f and f.get("answer_key") and v.strip() and f["kind"] != "file" and (v != f.get("value") or f.get("essay")):
                 key = questions.memory_key(questions.of_field(f)[0], f["answer_key"], a["company"],
                                            f["label"], v.strip(), f.get("options"))
                 if key:
                     answers.remember(key, f["label"], v.strip(), sensitive=answers.canonical_key(f["label"])[1])
+    draft["edits"] = {"values": ap.values, "confirmed": ap.confirmed}  # still there if the submit fails
     draft["approved"] = {"values": ap.values, "use_master": ap.use_master_resume, "at": db.now()}
     with db.conn() as c:
         c.execute("UPDATE applications SET status='approved', draft=?, updated_at=? WHERE job_id=?",
@@ -688,7 +709,7 @@ def mark_closed(job_id: str):
 
 class EssayReq(BaseModel):
     fkey: str
-    word_limit: int = 150
+    word_limit: int = 0  # 0: the form's own limit
 
 
 @app.post("/applications/{job_id}/essay", dependencies=A)
@@ -698,9 +719,44 @@ def essay(job_id: str, r: EssayReq):
     if not f:
         raise HTTPException(404, "field")
     try:
-        return {"draft": essays.draft(a["company"], a["title"], f["label"], r.word_limit, a["description"])}
+        return {"draft": essays.draft(a["company"], a["title"], f["label"],
+                                     r.word_limit or essay_flow.word_target(essay_flow.limits_of(f)), a["description"])}
     except llm.Unavailable as e:
         raise HTTPException(503, str(e))
+
+
+class RedoReq(BaseModel):
+    fkey: str
+    details: str = ""  # your answers to the questions it asked
+    ask: bool = False  # check your stories first and ask when they have nothing
+
+
+@app.post("/applications/{job_id}/essay/redo", dependencies=A)
+def essay_redo(job_id: str, r: RedoReq, bg: BackgroundTasks):
+    """Write (and humanize) one essay in the background: it takes longer than a phone request may last."""
+    a = _app(job_id)
+    f = essay_flow.field_of(a["draft"], r.fkey)
+    if not f:
+        raise HTTPException(404, "field")
+    if not llm.enabled():
+        raise HTTPException(503, "no writing model configured (AUTOMA_LLM=none)")
+    if a["status"] not in ("needs_review", "failed"):
+        raise HTTPException(409, f"application is {a['status']}")
+    if essay_flow.begin_redo(job_id, r.fkey, r.details.strip()):
+        job = {"id": job_id, "company": a["company"], "title": a["title"], "description": a["description"]}
+        bg.add_task(essay_flow.redo, job, r.fkey, r.details.strip(), r.ask)
+    return {"ok": True}
+
+
+@app.get("/applications/{job_id}/essay", dependencies=A)
+def essay_state(job_id: str, fkey: str):
+    """What the phone polls while an essay is being written."""
+    a = _app(job_id)
+    essay_flow.settle(a["draft"])
+    f = essay_flow.field_of(a["draft"], fkey)
+    if not f:
+        raise HTTPException(404, "field")
+    return {"value": f.get("value", ""), "source": f["source"], "essay": f.get("essay")}
 
 
 class FreeEssayReq(BaseModel):
@@ -933,6 +989,17 @@ def put_stories(items: list[dict]):
     return {"ok": True}
 
 
+@app.get("/writing-samples", dependencies=A)
+def get_samples():
+    return essays.samples()
+
+
+@app.put("/writing-samples", dependencies=A)
+def put_samples(items: list[str]):
+    essays.save_samples(items)
+    return {"ok": True}
+
+
 @app.get("/upcoming", dependencies=A)
 def get_upcoming():
     return upcoming.list_upcoming()
@@ -1000,9 +1067,14 @@ def _drafted_values(job_id: str) -> dict[str, str]:
     if not r or not r["draft"]:
         return {}
     out = {}
-    for f in json.loads(r["draft"]).get("fields", []):
-        v = str(f.get("value") or "").strip()
-        if f.get("source") != "essay" and questions.of_field(f)[0] in questions.YOURS:
+    draft = json.loads(r["draft"])
+    edits = draft.get("edits") or {}
+    mine, confirmed = edits.get("values") or {}, edits.get("confirmed") or {}
+    for f in draft.get("fields", []):
+        v = str(mine.get(f["fkey"], f.get("value")) or "").strip()
+        if f.get("essay") and confirmed.get(f["fkey"], "").strip() != v:
+            continue  # written by the AI and you haven't approved it yet: keep it off the live form
+        if f["fkey"] not in mine and f.get("source") != "essay" and questions.of_field(f)[0] in questions.YOURS:
             continue  # an older draft put a profile fact in an essay question
         k = _label_key(f.get("label", ""))
         # skip bare labels like "Yes" / "Name": too generic to match a page field by text alone

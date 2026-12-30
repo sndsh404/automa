@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, Dimensions, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView,
   StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, Draft, DraftField, fileUrl } from '../api';
+import { api, Draft, DraftField, Edits, fileUrl } from '../api';
+import EssayEditor, { isEssay, needsOk } from '../EssayEditor';
 import JobMenu, { MenuJob } from '../JobMenu';
 import { c, scoreColor } from '../theme';
 import { Backdrop } from '../Aurora';
@@ -32,33 +33,85 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [menu, setMenu] = useState<MenuJob | null>(null);
+  const [confirmed, setConfirmed] = useState<Record<string, string>>({}); // essays you tapped "Looks good" on: the exact text
+  const pending = useRef<Edits | null>(null); // edits not saved to the server yet
 
   useEffect(() => {
     api
       .draft(jobId)
       .then((d) => {
         setDraft(d);
-        setValues(Object.fromEntries(d.fields.map((f) => [f.fkey, f.value])));
+        setValues({ ...Object.fromEntries(d.fields.map((f) => [f.fkey, f.value])), ...d.edits?.values });
+        setConfirmed(d.edits?.confirmed ?? {});
       })
       .catch((e: Error) => setError(e.message));
   }, [jobId]);
+
+  // Save edits a moment after you stop typing, and at once when you leave the screen.
+  const flush = useCallback(() => {
+    const e = pending.current;
+    pending.current = null;
+    if (e) api.saveEdits(jobId, e).catch(() => { pending.current ??= e; }); // offline: goes out with the next edit
+  }, [jobId]);
+  const changedByYou = useRef(false);
+  useEffect(() => {
+    if (!draft || !changedByYou.current) return;
+    pending.current = {
+      values: Object.fromEntries(draft.fields.filter((f) => (values[f.fkey] ?? '') !== f.value).map((f) => [f.fkey, values[f.fkey] ?? ''])),
+      confirmed,
+    };
+    const t = setTimeout(flush, 800);
+    return () => clearTimeout(t);
+  }, [draft, values, confirmed, flush]);
+  useEffect(() => flush, [flush]);
+
+  // An essay being written on the laptop: look again every 4 seconds until it is done.
+  const writing = (draft?.fields ?? []).filter((f) => f.essay?.status === 'drafting').map((f) => f.fkey).join('\n');
+  useEffect(() => {
+    if (!writing) return;
+    const t = setInterval(() => {
+      for (const k of writing.split('\n')) {
+        api.essayState(jobId, k).then((r) => {
+          if (r.essay?.status === 'drafting') return;
+          setDraft((d) => d && { ...d, fields: d.fields.map((f) => (f.fkey === k ? { ...f, ...r, essay: r.essay } : f)) });
+          if (r.essay?.status === 'ready' && !r.essay.kept) setValues((s) => ({ ...s, [k]: r.value }));
+        }).catch(() => {}); // asleep or offline: the next look tries again
+      }
+    }, 4000);
+    return () => clearInterval(t);
+  }, [writing, jobId]);
+
+  const essayApi: EssayActions = {
+    confirmed,
+    confirm: (k, text) => { changedByYou.current = true; setConfirmed((s) => ({ ...s, [k]: text })); },
+    write: async (k, details, ask) => {
+      await api.essayRedo(jobId, k, details, ask);
+      setDraft((d) => d && { ...d, fields: d.fields.map((f) => (f.fkey === k ? { ...f, essay: { ...f.essay, status: 'drafting' } } : f)) });
+    },
+  };
 
   const groups = useMemo(() => {
     const needs: DraftField[] = [];
     const check: DraftField[] = [];
     const filled: DraftField[] = [];
+    const essays: DraftField[] = [];
+    let left = 0; // what still blocks Submit
     for (const f of draft?.fields ?? []) {
       const v = values[f.fkey] ?? '';
       const broken = !!f.error && v === f.value;
-      if (f.kind !== 'file' && f.required && (!v.trim() || broken)) needs.push(f);
+      const empty = f.kind !== 'file' && f.required && (!v.trim() || broken);
+      const unread = needsOk(f) && !!v.trim() && (confirmed[f.fkey] ?? '').trim() !== v.trim();
+      if (empty || unread || f.essay?.status === 'drafting') left++;
+      if (needsOk(f)) essays.push(f); // one place, so a field doesn't jump away while you type in it
+      else if (empty) needs.push(f);
       else if (f.source === 'essay' || f.source === 'fuzzy' || broken || (f.source === 'blank' && f.kind !== 'file'))
         check.push(f);
       else filled.push(f);
     }
-    return { needs, check, filled };
-  }, [draft, values]);
+    return { needs, check, filled, essays, left };
+  }, [draft, values, confirmed]);
 
-  const set = (k: string, v: string) => setValues((s) => ({ ...s, [k]: v }));
+  const set = (k: string, v: string) => { changedByYou.current = true; setValues((s) => ({ ...s, [k]: v })); };
 
   const approve = () => {
     if (!draft) return;
@@ -74,7 +127,8 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
           onPress: async () => {
             setBusy(true);
             try {
-              await api.approve(jobId, values, useMaster, remember);
+              await api.approve(jobId, values, useMaster, remember, confirmed);
+              pending.current = null;
               onClose();
             } catch (e: any) {
               Alert.alert('Not yet', e.message);
@@ -137,6 +191,13 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
             </View>
           </View>
         )}
+        {!!draft.ai_ban && (
+          <View style={[s.blocked, { borderColor: c.warn }]}>
+            <Text style={[s.blockedTitle, { color: c.warn }]}>This employer says not to use AI</Text>
+            <Text style={s.dim}>&quot;{draft.ai_ban}&quot;</Text>
+            <Text style={s.dim}>No essays were written for you. Write these answers yourself.</Text>
+          </View>
+        )}
         {!!draft.notes && <Text style={s.warn}>{draft.notes}</Text>}
         {(draft.captcha || !!draft.notes) && (
           <View style={{ gap: 6 }}>
@@ -173,17 +234,23 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
 
         {formOrder && (
           <Section title={`Every field, as on the form (${draft.fields.length})`}>
-            {draft.fields.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} />)}
+            {draft.fields.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} essays={essayApi} />)}
           </Section>
         )}
         {!formOrder && groups.needs.length > 0 && (
           <Section title={`Needs you (${groups.needs.length})`} tint={c.warn}>
-            {groups.needs.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} />)}
+            {groups.needs.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} essays={essayApi} />)}
+          </Section>
+        )}
+        {!formOrder && groups.essays.length > 0 && (
+          <Section title={`Essays (${groups.essays.length})`} tint={c.accent}>
+            <Text style={s.dim}>Read each one and tap &quot;Looks good&quot;. Submit unlocks after the last.</Text>
+            {groups.essays.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} essays={essayApi} />)}
           </Section>
         )}
         {!formOrder && groups.check.length > 0 && (
           <Section title={`Check these (${groups.check.length})`}>
-            {groups.check.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} />)}
+            {groups.check.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} essays={essayApi} />)}
           </Section>
         )}
         {!formOrder && <Section title={`Filled automatically (${groups.filled.length})`}>
@@ -191,7 +258,7 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
             <Text style={s.link}>{showFilled ? 'Hide' : 'Show and edit'}</Text>
           </Pressable>
           {showFilled
-            ? groups.filled.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} />)
+            ? groups.filled.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={set} jobId={jobId} essays={essayApi} />)
             : groups.filled.map((f) => (
                 <Text key={f.fkey} style={s.summary} numberOfLines={1}>
                   <Text style={{ color: c.dim }}>{f.label.replace(/\*$/, '')}: </Text>
@@ -202,16 +269,16 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
         <Toggle label="Remember my edits for future applications" value={remember} onChange={setRemember} />
       </ScrollView>
       <FormPreview visible={showForm} jobId={jobId} company={draft.company} fields={draft.fields} values={values}
-        onChange={set} onClose={() => setShowForm(false)} />
+        onChange={set} essays={essayApi} onClose={() => setShowForm(false)} />
       <JobMenu job={menu} onClose={() => setMenu(null)}
         onDone={(what) => { if (what !== 'Star removed' && what !== 'Like removed' && what !== 'Starred') onClose(); }} />
       <View style={s.footer}>
         <Btn ghost label="Skip" onPress={skip} />
-        <Pressable style={[s.submit, (busy || groups.needs.length > 0) && { opacity: 0.5 }]} onPress={approve}
-          disabled={busy || groups.needs.length > 0}>
+        <Pressable style={[s.submit, (busy || groups.left > 0) && { opacity: 0.5 }]} onPress={approve}
+          disabled={busy || groups.left > 0}>
           {busy ? <ActivityIndicator color="#0B0E13" /> : (
             <Text style={s.submitText}>
-              {groups.needs.length ? `${groups.needs.length} field(s) left` : 'Approve & submit'}
+              {groups.left ? `${groups.left} left to do` : 'Approve & submit'}
             </Text>
           )}
         </Pressable>
@@ -220,15 +287,19 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
   );
 }
 
-function FieldEditor({ f, value, onChange, jobId }: {
-  f: DraftField; value: string; onChange: (k: string, v: string) => void; jobId: string;
+type EssayActions = {
+  confirmed: Record<string, string>;
+  confirm: (k: string, text: string) => void;
+  write: (k: string, details: string, ask: boolean) => Promise<void>;
+};
+
+function FieldEditor({ f, value, onChange, jobId, essays }: {
+  f: DraftField; value: string; onChange: (k: string, v: string) => void; jobId: string; essays: EssayActions;
 }) {
-  const [drafting, setDrafting] = useState(false);
-  const [err, setErr] = useState('');
   const [explained, setExplained] = useState<string | null>(null);
   const [explaining, setExplaining] = useState(false);
   const changed = value !== f.value;
-  const essay = f.kind === 'textarea' || f.route === 'essay'; // essays can be single-line fields too
+  const essay = isEssay(f);
   // hide a hint that only repeats the question
   const help = f.help && !f.label.toLowerCase().includes(f.help.toLowerCase().slice(0, 40)) ? f.help : '';
 
@@ -242,18 +313,6 @@ function FieldEditor({ f, value, onChange, jobId }: {
       setExplained(e.message);
     } finally {
       setExplaining(false);
-    }
-  };
-
-  const draftEssay = async () => {
-    setDrafting(true);
-    setErr('');
-    try {
-      onChange(f.fkey, (await api.essay(jobId, f.fkey)).draft);
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setDrafting(false);
     }
   };
 
@@ -271,7 +330,7 @@ function FieldEditor({ f, value, onChange, jobId }: {
       {!!help && <Text style={s.help}>{help}</Text>}
       {explained !== null && <View style={s.explain}><Text style={s.explainText}>{explained}</Text></View>}
       <Text style={[s.source, changed && { color: c.accent }]}>
-        {changed ? 'edited by you' : SOURCE_LABEL[f.source] ?? f.source}
+        {changed ? 'edited by you' : f.essay?.draft ? 'drafted for you' : SOURCE_LABEL[f.source] ?? f.source}
       </Text>
       {!!f.error && !changed && <Text style={s.errText}>Site did not accept this: {f.error}</Text>}
       {!!f.note && !changed && <Text style={s.dim}>{f.note}</Text>}
@@ -286,32 +345,30 @@ function FieldEditor({ f, value, onChange, jobId }: {
             </Pressable>
           ))}
         </View>
+      ) : essay ? (
+        <EssayEditor f={f} value={value} onChange={(v) => onChange(f.fkey, v)}
+          confirmed={!!value.trim() && (essays.confirmed[f.fkey] ?? '').trim() === value.trim()}
+          onConfirm={(on) => essays.confirm(f.fkey, on ? value : '')}
+          onWrite={(details, ask) => essays.write(f.fkey, details, ask)} />
       ) : (
         <TextInput
-          style={[s.input, essay && { minHeight: 140 }]}
-          multiline={essay}
+          style={[s.input, f.kind === 'textarea' && { minHeight: 140 }]}
+          multiline={f.kind === 'textarea'}
           value={value}
           onChangeText={(v) => onChange(f.fkey, v)}
           placeholder={f.kind === 'search' ? 'Type it as the site lists it (or "Other")' : 'Your answer'}
           placeholderTextColor={c.dim}
         />
       )}
-      {essay && (
-        <View style={s.row}>
-          <Btn ghost label={drafting ? 'Drafting…' : 'Draft from my stories'} onPress={draftEssay} />
-          {!!value && <Text style={s.dim}>{value.trim().split(/\s+/).length} words</Text>}
-        </View>
-      )}
-      {!!err && <Text style={s.errText}>{err}</Text>}
     </View>
   );
 }
 
 /** The whole filled application, editable: every question in the site's own order, laid out like the form
  *  (your edits are what gets submitted), plus the screenshot of the real page to compare against. */
-function FormPreview({ visible, jobId, company, fields, values, onChange, onClose }: {
+function FormPreview({ visible, jobId, company, fields, values, onChange, essays, onClose }: {
   visible: boolean; jobId: string; company: string; fields: DraftField[]; values: Record<string, string>;
-  onChange: (k: string, v: string) => void; onClose: () => void;
+  onChange: (k: string, v: string) => void; essays: EssayActions; onClose: () => void;
 }) {
   const insets = useSafeAreaInsets(); // status bar / notch: the modal draws under it
   const W = Dimensions.get('window').width;
@@ -344,7 +401,7 @@ function FormPreview({ visible, jobId, company, fields, values, onChange, onClos
         {tab === 'edit' ? (
           <ScrollView contentContainerStyle={{ padding: 12, paddingBottom: 60 }} keyboardShouldPersistTaps="handled">
             <View style={s.paper}>
-              {fields.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={onChange} jobId={jobId} />)}
+              {fields.map((f) => <FieldEditor key={f.fkey} f={f} value={values[f.fkey] ?? ''} onChange={onChange} jobId={jobId} essays={essays} />)}
             </View>
             <Text style={[s.dim, { marginTop: 12 }]}>
               A question on the site that isn&apos;t listed here? Use &quot;Open live form&quot; to fill it in the app browser.

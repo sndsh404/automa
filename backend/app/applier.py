@@ -17,7 +17,7 @@ from playwright.sync_api import sync_playwright
 
 import time
 
-from . import answers, config, db, mail, notify, profile, questions
+from . import answers, config, db, essay_flow, mail, notify, profile, questions
 
 log = logging.getLogger("automa.applier")
 
@@ -83,7 +83,7 @@ FIELDS_JS = """
     const f = { ref: String(n), tag: el.tagName.toLowerCase(), type, name: el.name || '', id: el.id || '',
                 label: (labelFor(el) || '').replace(/\\s+/g, ' ').trim(),
                 required: el.required || el.getAttribute('aria-required') === 'true' || /\\*\\s*$/.test(labelFor(el) || ''),
-                role: el.getAttribute('role') || '', value: el.value || '' };
+                role: el.getAttribute('role') || '', value: el.value || '', maxlen: el.maxLength > 0 ? el.maxLength : 0 };
     f.help = helpFor(el, f.label);
     if (el.tagName === 'SELECT') f.options = [...el.options].map(o => o.text.trim()).filter(t => t && !/^select/i.test(t));
     if (type === 'radio' || type === 'checkbox') {
@@ -427,6 +427,7 @@ def refill(f: dict, company: str) -> bool:
     f.update(value=res["answer"], source=res["source"] if certain or route in questions.YOURS else "fuzzy",
              route=route, answer_key=res["key"], confidence=res["confidence"])
     f.pop("note", None)
+    f.pop("essay", None)
     return True
 
 
@@ -435,22 +436,22 @@ def refresh_open_drafts() -> int:
     Approval re-fills the form from these values, so nothing needs to be re-drafted."""
     updated = 0
     with db.conn() as c:
-        rows = c.execute("SELECT a.job_id, a.draft, j.company FROM applications a JOIN jobs j ON j.id=a.job_id "
+        rows = c.execute("SELECT a.job_id, j.company FROM applications a JOIN jobs j ON j.id=a.job_id "
                          "WHERE a.status='needs_review'").fetchall()
     for r in rows:
-        draft = json.loads(r["draft"] or "{}")
         changed = False
-        for f in draft.get("fields", []):
-            if f.get("value") or f.get("error") or f["kind"] == "file" or f["label"] == "(unlabeled)":
-                continue
-            if refill(f, r["company"]):
-                changed = True
-        if changed:
-            draft["missing"] = sum(1 for d in draft["fields"] if d["required"] and (not d["value"] or d.get("error"))
-                                   and d["kind"] != "file")
-            with db.conn() as c:
-                c.execute("UPDATE applications SET draft=? WHERE job_id=?", (json.dumps(draft), r["job_id"]))
-            updated += 1
+
+        def fill(draft: dict) -> None:
+            nonlocal changed
+            for f in draft.get("fields", []):
+                if f.get("value") or f.get("error") or f["kind"] == "file" or f["label"] == "(unlabeled)" \
+                        or essay_flow.is_drafting(f):
+                    continue
+                changed = refill(f, r["company"]) or changed
+            if changed:
+                draft["missing"] = essay_flow.count_missing(draft)
+        db.update_draft(r["job_id"], fill, ("needs_review",))
+        updated += changed
     return updated
 
 
@@ -487,6 +488,8 @@ def prepare_draft(job: dict, resume: dict) -> str:
             item = {"fkey": f["fkey"], "label": f["label"] or "(unlabeled)", "kind": f["kind"],
                     "options": f.get("options") or [], "required": bool(f["required"]), "help": f.get("help", ""),
                     **_propose(f, job, precise, two_majors, allow_ai=True)}
+            if item.get("route") == "essay" or item["kind"] == "textarea":
+                item["limits"] = essay_flow.limits(item["label"], item["help"], f.get("maxlen", 0))
             if item["value"]:
                 try:
                     picked = _fill(page, f, item["value"], resume_path, item.get("answer_key"))
@@ -509,21 +512,39 @@ def prepare_draft(job: dict, resume: dict) -> str:
             draft.append(item)
         page.screenshot(path=shot, full_page=True)
         captcha = _captcha(page)
+        form_text = page.inner_text("body")[:60000]
         browser.close()
 
+    ban = essay_flow.ai_ban([t for d in draft for t in (d["label"], d["help"], *d["options"])],
+                            f'{form_text}\n{job.get("description", "")}')
     # Things that need you first: required + empty/failed, then essays, then guesses, then the sure ones.
     order = {"blank": 0, "essay": 1, "fuzzy": 2, "file": 3, "memory": 4, "resume": 5}
     draft.sort(key=lambda d: (bool(d["value"]) and not d.get("error") or not d["required"], order.get(d["source"], 6)))
     missing = sum(1 for d in draft if d["required"] and (not d["value"] or d.get("error")) and d["kind"] != "file")
-    payload = {"fields": draft, "resume": resume, "captcha": captcha, "missing": missing, "blocked": blocked}
+    payload = {"fields": draft, "resume": resume, "captcha": captcha, "missing": missing, "blocked": blocked, "ai_ban": ban}
     _set_status(job["id"], "needs_review", screenshot=shot, draft=json.dumps(payload), notes="")
     with db.conn() as c:
         c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind='review_draft' AND resolved=0", (job["id"],))
     _inbox("review_draft", job, f'Review draft: {job["company"]}', job["title"])
+    return "needs_review"  # pipeline writes the essays, then calls announce()
+
+
+def announce(job: dict) -> None:
+    """The "Draft ready" alert, once the essays are written too."""
+    with db.conn() as c:
+        r = c.execute("SELECT draft FROM applications WHERE job_id=? AND status='needs_review'", (job["id"],)).fetchone()
+    if not r:
+        return  # you already handled it
+    d = json.loads(r["draft"] or "{}")
+    blocked, missing = d.get("blocked", []), d.get("missing", 0)
+    essays = [f["essay"]["status"] for f in d.get("fields", []) if f.get("essay")]
+    ready, ask = essays.count("ready"), essays.count("needs_details")
+    todo = [t for t in (f"{missing} field(s) need you" if missing else "", f"{ready} essay(s) to check" if ready else "",
+                        f"{ask} essay(s) need a detail from you" if ask else "",
+                        "the form says not to use AI" if d.get("ai_ban") else "") if t]
     msg = (f"can't be completed as-is ({blocked[0][:80]}), skip it?" if blocked else
-           f"{missing} field(s) need you" if missing else "everything filled, check and approve")
+           ", ".join(todo) or "everything filled, check and approve")
     notify.send(f'Draft ready: {job["company"]}', f'{job["title"]}: {msg}.', {"tab": "inbox", "job_id": job["id"]})
-    return "needs_review"
 
 
 def submit_final(job: dict, values: dict, resume_path: str) -> str:

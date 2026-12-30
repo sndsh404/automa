@@ -228,7 +228,7 @@ def test_approve_saves_an_essay_for_this_company_only(facts, label, old):
     add_draft([drafted(label, value, "memory", key) if old else
                drafted(label, source="essay", key=answers.essay_key("Acme", label), route="essay")])
     before = saved_keys()
-    main.approve("t:1", main.Approval(values={label: ESSAY_TEXT}, remember=True), BackgroundTasks())
+    main.approve("t:1", main.Approval(values={label: ESSAY_TEXT}, confirmed={label: ESSAY_TEXT}, remember=True), BackgroundTasks())
     assert saved_keys() == {**before, answers.essay_key("Acme", label): ESSAY_TEXT}
 
 

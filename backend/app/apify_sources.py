@@ -37,10 +37,10 @@ def _due(name: str, hours: float) -> bool:
     return True
 
 
-def run_actor(actor: str, payload: dict, max_wait: int = 900) -> list[dict]:
+def run_actor(actor: str, payload: dict, max_wait: int = 900, token: str = "") -> list[dict]:
     """Start an actor run, wait for it (polling, so slow actors don't time out) and return its dataset items."""
     # the token goes in a header, never the URL: URLs end up in error messages and logs
-    with httpx.Client(timeout=90, headers={"Authorization": f"Bearer {_token()}"}) as c:
+    with httpx.Client(timeout=90, headers={"Authorization": f"Bearer {token or _token()}"}) as c:
         # the actor's own run timeout can be shorter than a real search needs: give it the same budget we wait
         r = c.post(f"{API}/acts/{actor}/runs", params={"waitForFinish": 60, "timeout": max_wait}, json=payload)
         if r.status_code >= 400:

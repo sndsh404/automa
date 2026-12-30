@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import applier, config, db, mail, matching, notify, sources, tailor, upcoming
+from . import applier, config, db, essay_flow, mail, matching, notify, sources, tailor, upcoming
 
 log = logging.getLogger("automa.pipeline")
 
@@ -415,6 +415,12 @@ def process_queue(limit: int = 5) -> list[tuple[str, str]]:
                     log.exception("application step failed for %s", job_id)
                     applier._set_status(job_id, "failed", notes=str(e)[:500])
                     status = "failed"
+        if status == "needs_review" and app["status"] != "approved":  # a new draft, not a failed submit
+            try:  # outside the browser lock: writing takes minutes, and an approved submit must not wait for it
+                essay_flow.prepare(job)
+            except Exception:  # the filled form is still worth reviewing
+                log.exception("essays failed for %s", job_id)
+            applier.announce(job)
         done.append((job_id, status))
         time.sleep(2)
     return done
