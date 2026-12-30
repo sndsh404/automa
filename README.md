@@ -154,7 +154,8 @@ The full walkthrough, including macOS, connecting your phone, and the Chrome ext
 | `openai` (OpenAI, Grok, Kimi, OpenRouter) | paid | Any OpenAI-compatible API; base URLs are in `.env.example` |
 | `none` | free | Your master resume as-is; you write the essays |
 
-Only resume tailoring, essay drafts, outreach messages and idea lists use it.
+Only resume tailoring, essay drafts, outreach messages and idea lists use it, plus sorting unclear form questions into
+"fact" or "essay". It never supplies a fact on a form.
 
 ## Sources
 

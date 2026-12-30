@@ -17,7 +17,7 @@ from playwright.sync_api import sync_playwright
 
 import time
 
-from . import answers, config, db, mail, notify, profile
+from . import answers, config, db, mail, notify, profile, questions
 
 log = logging.getLogger("automa.applier")
 
@@ -378,11 +378,13 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
                                                                        " and the form has no Other / Not listed option"))
             _click_option(page, el, pick)
             return pick
-    else:
+    elif f["kind"] == "textarea":
         el.fill(value)
+    else:  # an essay in a one-line box: the browser drops line breaks and would glue the words together
+        el.fill(re.sub(r"\s*\n\s*", " ", value))
 
 
-def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False) -> dict:
+def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False, allow_ai: bool = False) -> dict:
     """What the agent wants to put in a field, and where that answer came from."""
     label = f["label"]
     if f["kind"] == "file":
@@ -390,18 +392,42 @@ def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False) -> dic
         if re.search(r"resume|\bcv\b", ident, re.I):
             return {"value": "resume", "source": "resume"}
         return {"value": "", "source": "file"}
-    if f["kind"] == "textarea" and not answers.canonical_key(label)[0]:
-        key = answers.essay_key(job["company"], label)
-        return {"value": answers.essay_answer(job["company"], label) or "", "source": "essay", "answer_key": key}
     opts = f.get("options") or []
+    route, certain = questions.decide(label, f["kind"], opts, allow_ai)
+    if route in questions.YOURS:
+        saved = answers.essay_answer(job["company"], label) or ""
+        out = {"value": saved, "source": "essay" if route == "essay" or saved else "blank", "route": route,
+               "answer_key": answers.essay_key(job["company"], label)}
+        if route == "ask_user" and not saved:
+            out["note"] = "Automa wasn't sure what this asks, so it left it for you."
+        return out
     if re.fullmatch(r"(start|end) date\*?", label.strip(), re.I) and opts:
         # month/year dropdowns in an education block: school dates, not the internship start date
         part = "year" if any(re.fullmatch(r"(19|20)\d\d", o) for o in opts) else "month"
         label = (f"graduation {part}" if label.lower().startswith("end") else f"education start {part}")
     res = answers.resolve(label, opts, job["company"], precise, two_majors,
                           answers.grad_fit(job.get("description", "")))
-    return {"value": res["answer"] or "", "source": res["source"] if res["answer"] else "blank",
-            "answer_key": res["key"], "confidence": res["confidence"], **({"note": res["note"]} if res.get("note") else {})}
+    source = res["source"] if res["answer"] else "blank"
+    if res["answer"] and not certain:
+        source = "fuzzy"  # the review screen lists these under "Check these"
+    return {"value": res["answer"] or "", "source": source, "route": route, "answer_key": res["key"],
+            "confidence": res["confidence"], **({"note": res["note"]} if res.get("note") else {})}
+
+
+def refill(f: dict, company: str) -> bool:
+    """Fill a blank draft field from answers saved since it was drafted. False: still nothing."""
+    route, certain = questions.of_field(f)
+    if route in questions.YOURS:
+        val = answers.essay_answer(company, f["label"])
+        res = {"answer": val, "source": "essay", "key": answers.essay_key(company, f["label"]), "confidence": 1}
+    else:
+        res = answers.resolve(f["label"], f.get("options") or [], company)
+    if not res["answer"]:
+        return False
+    f.update(value=res["answer"], source=res["source"] if certain or route in questions.YOURS else "fuzzy",
+             route=route, answer_key=res["key"], confidence=res["confidence"])
+    f.pop("note", None)
+    return True
 
 
 def refresh_open_drafts() -> int:
@@ -417,13 +443,7 @@ def refresh_open_drafts() -> int:
         for f in draft.get("fields", []):
             if f.get("value") or f.get("error") or f["kind"] == "file" or f["label"] == "(unlabeled)":
                 continue
-            if f["source"] == "essay":
-                val = answers.essay_answer(r["company"], f["label"])
-                res = {"answer": val, "source": "essay", "key": f.get("answer_key"), "confidence": 1}
-            else:
-                res = answers.resolve(f["label"], f.get("options") or [], r["company"])
-            if res["answer"]:
-                f.update(value=res["answer"], source=res["source"], answer_key=res["key"], confidence=res["confidence"])
+            if refill(f, r["company"]):
                 changed = True
         if changed:
             draft["missing"] = sum(1 for d in draft["fields"] if d["required"] and (not d["value"] or d.get("error"))
@@ -466,7 +486,7 @@ def prepare_draft(job: dict, resume: dict) -> str:
                 continue  # pre-filled by the site
             item = {"fkey": f["fkey"], "label": f["label"] or "(unlabeled)", "kind": f["kind"],
                     "options": f.get("options") or [], "required": bool(f["required"]), "help": f.get("help", ""),
-                    **_propose(f, job, precise, two_majors)}
+                    **_propose(f, job, precise, two_majors, allow_ai=True)}
             if item["value"]:
                 try:
                     picked = _fill(page, f, item["value"], resume_path, item.get("answer_key"))

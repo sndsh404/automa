@@ -41,6 +41,7 @@ export type DraftField = {
   required: boolean;
   value: string;
   source: 'profile' | 'memory' | 'fuzzy' | 'essay' | 'blank' | 'resume' | 'file';
+  route?: 'fact' | 'essay' | 'ask_user'; // missing on older drafts
   answer_key?: string;
   error?: string;
   note?: string;

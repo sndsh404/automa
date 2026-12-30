@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPExcepti
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import answers, applier, config, critic, db, events, essays, github, ideas, llm, mail, matching, network, notify, opportunities, pipeline, profile, recruiter, sources, upcoming
+from . import answers, applier, config, critic, db, events, essays, github, ideas, llm, mail, matching, network, notify, opportunities, pipeline, profile, questions, recruiter, sources, upcoming
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 # httpx logs every request URL at INFO, and Apify / SerpApi put your API keys in the URL: keep them out of the log
@@ -605,9 +605,13 @@ def get_draft(job_id: str):
     # Fields that were blank when the draft was made: fill them from answers you've given since.
     for f in a["draft"].get("fields", []):
         if f["source"] == "blank" and f.get("answer_key") and f["kind"] != "file":
-            res = answers.resolve(f["label"], f.get("options"), a["company"])
-            if res["answer"]:
-                f.update(value=res["answer"], source="memory")
+            applier.refill(f, a["company"])
+        route = questions.of_field(f)[0]
+        if route in questions.YOURS:
+            if f["source"] in ("memory", "profile"):  # an older draft put a profile fact here: show it, don't hide it
+                f.update(source="fuzzy", note="This may need your own words: automa filled in a profile fact.")
+            f["route"] = route
+            continue
         # "Role applying for": it's the posting's own title
         if f["source"] == "blank" and f["kind"] == "text" and re.search(
                 r"\b(role|position)\b.{0,20}\bapplying\b|^(role|position)( title)?\*?$", f["label"], re.I):
@@ -651,8 +655,10 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
         for k, v in ap.values.items():
             f = by_key.get(k)
             if f and f.get("answer_key") and v.strip() and f["kind"] != "file" and v != f.get("value"):
-                answers.remember(f["answer_key"], f["label"], v.strip(),
-                                 sensitive=answers.canonical_key(f["label"])[1])
+                key = questions.memory_key(questions.of_field(f)[0], f["answer_key"], a["company"],
+                                           f["label"], v.strip(), f.get("options"))
+                if key:
+                    answers.remember(key, f["label"], v.strip(), sensitive=answers.canonical_key(f["label"])[1])
     draft["approved"] = {"values": ap.values, "use_master": ap.use_master_resume, "at": db.now()}
     with db.conn() as c:
         c.execute("UPDATE applications SET status='approved', draft=?, updated_at=? WHERE job_id=?",
@@ -996,6 +1002,8 @@ def _drafted_values(job_id: str) -> dict[str, str]:
     out = {}
     for f in json.loads(r["draft"]).get("fields", []):
         v = str(f.get("value") or "").strip()
+        if f.get("source") != "essay" and questions.of_field(f)[0] in questions.YOURS:
+            continue  # an older draft put a profile fact in an essay question
         k = _label_key(f.get("label", ""))
         # skip bare labels like "Yes" / "Name": too generic to match a page field by text alone
         if v and f.get("kind") != "file" and len(k) >= 6 and f["label"] != "(unlabeled)":
@@ -1054,13 +1062,14 @@ def autofill_remember(pf: PageFields):
         d["kind"] = applier._kind(d)
         if d["kind"] == "file" or len(f.label) > 300:
             continue
-        if d["kind"] == "textarea" and not answers.canonical_key(f.label)[0]:
-            key = answers.essay_key(company, f.label) if company else None
-        else:
+        route = questions.decide(f.label, d["kind"], f.options)[0]
+        key = None
+        if route not in questions.YOURS:
             res = answers.resolve(f.label, f.options, company)
             if res["answer"] and res["answer"].strip() == f.value.strip():
                 continue  # already known
             key = res["key"]
+        key = questions.memory_key(route, key, company, f.label, f.value.strip(), f.options)
         if key:
             answers.remember(key, f.label, f.value.strip(), sensitive=answers.canonical_key(f.label)[1])
             saved += 1

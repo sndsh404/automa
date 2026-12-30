@@ -228,6 +228,7 @@ function FieldEditor({ f, value, onChange, jobId }: {
   const [explained, setExplained] = useState<string | null>(null);
   const [explaining, setExplaining] = useState(false);
   const changed = value !== f.value;
+  const essay = f.kind === 'textarea' || f.route === 'essay'; // essays can be single-line fields too
   // hide a hint that only repeats the question
   const help = f.help && !f.label.toLowerCase().includes(f.help.toLowerCase().slice(0, 40)) ? f.help : '';
 
@@ -287,15 +288,15 @@ function FieldEditor({ f, value, onChange, jobId }: {
         </View>
       ) : (
         <TextInput
-          style={[s.input, f.kind === 'textarea' && { minHeight: 140 }]}
-          multiline={f.kind === 'textarea'}
+          style={[s.input, essay && { minHeight: 140 }]}
+          multiline={essay}
           value={value}
           onChangeText={(v) => onChange(f.fkey, v)}
           placeholder={f.kind === 'search' ? 'Type it as the site lists it (or "Other")' : 'Your answer'}
           placeholderTextColor={c.dim}
         />
       )}
-      {f.kind === 'textarea' && (
+      {essay && (
         <View style={s.row}>
           <Btn ghost label={drafting ? 'Drafting…' : 'Draft from my stories'} onPress={draftEssay} />
           {!!value && <Text style={s.dim}>{value.trim().split(/\s+/).length} words</Text>}

@@ -5,7 +5,8 @@
                     Gemini free tier, OpenAI, Grok (xAI), Kimi (Moonshot), OpenRouter - see .env.example
   none              no writing model: master resume is used as-is, essays are yours
 
-Used only for resume tailoring and short-answer drafts. Matching and form filling never call it.
+Used for resume tailoring and short-answer drafts, and to label unclear form questions (questions.py: is this a
+fact or an essay?). It never supplies a factual answer on a form, and matching never calls it.
 """
 import json
 import os
