@@ -178,7 +178,7 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
         </View>
         <View style={s.row}>
           <Btn ghost label="View & edit filled form" onPress={() => setShowForm(true)} />
-          <Btn ghost label="Open live form" onPress={() => onBrowse({ url: draft.url, jobId, company: draft.company })} />
+          <Btn ghost label="Open live form" onPress={() => onBrowse({ url: draft.url, jobId, company: draft.company, role: draft.title })} />
         </View>
         {draft.blocked?.length > 0 && (
           <View style={s.blocked}>
@@ -187,7 +187,7 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
             <Text style={s.dim}>The answer is required and the form offers no Other / N/A choice.</Text>
             <View style={s.row}>
               <Btn label="Skip this listing" onPress={() => api.skip(jobId).then(onClose)} />
-              <Btn ghost label="Try in app browser" onPress={() => onBrowse({ url: draft.url, jobId, company: draft.company })} />
+              <Btn ghost label="Try in app browser" onPress={() => onBrowse({ url: draft.url, jobId, company: draft.company, role: draft.title })} />
             </View>
           </View>
         )}
@@ -202,7 +202,7 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
         {(draft.captcha || !!draft.notes) && (
           <View style={{ gap: 6 }}>
             {draft.captcha && <Text style={s.warn}>This form shows a CAPTCHA. Finish it yourself in the app browser.</Text>}
-            <Btn ghost label="Finish in app browser (autofill)" onPress={() => onBrowse({ url: draft.url, jobId, company: draft.company })} />
+            <Btn label="Finish on site" onPress={() => onBrowse({ url: draft.url, jobId, company: draft.company, role: draft.title })} />
           </View>
         )}
 

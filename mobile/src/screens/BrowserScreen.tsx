@@ -5,7 +5,7 @@ import type { WebViewMessageEvent, WebViewNavigation } from 'react-native-webvie
 import { api, authHeader, serverUrl } from '../api';
 import { c } from '../theme';
 
-export type BrowseTarget = { url: string; jobId?: string; company?: string };
+export type BrowseTarget = { url: string; jobId?: string; company?: string; role?: string };
 
 // A normal Chrome user agent: some logins (Google SSO on Handshake) refuse in-app browsers otherwise.
 const UA = 'Mozilla/5.0 (Linux; Android 14; CPH2611) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
@@ -181,7 +181,7 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
       <View style={s.top}>
         <Pressable onPress={onClose} hitSlop={10}><Text style={s.close}>✕</Text></Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={s.title} numberOfLines={1}>{page.title || 'Loading…'}</Text>
+          <Text style={s.title} numberOfLines={1}>{[target.company, target.role].filter(Boolean).join(' / ') || page.title || 'Loading…'}</Text>
           <Text style={s.url} numberOfLines={1}>{page.url}</Text>
         </View>
         <Pressable onPress={() => web.current?.reload()} hitSlop={10}><Text style={s.close}>↻</Text></Pressable>

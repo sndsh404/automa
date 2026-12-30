@@ -12,6 +12,16 @@ const KIND_LABEL: Record<string, string> = {
   manual_step: 'Your turn',
 };
 
+// Also recognize unresolved cards created before finish_reason was added.
+function finishReason(i: InboxItem): string {
+  if (i.kind === 'manual_step') return 'Manual application';
+  if (i.kind !== 'review_draft') return '';
+  const reason = i.payload?.finish_reason;
+  if (reason === 'captcha' || (!reason && /showed a CAPTCHA on Submit|CAPTCHA on the page/i.test(i.body))) return 'CAPTCHA';
+  if (reason === 'verification' || (!reason && /emailed you a verification code/i.test(i.body))) return 'Verification code';
+  return reason === 'form' || /so it was NOT sent|site rejected it, NOT sent/i.test(i.body) ? 'Check form' : '';
+}
+
 export default function InboxScreen({ onCount, onOpenDraft, onBrowse, refresh }: {
   onCount: (n: number) => void;
   onOpenDraft: (jobId: string) => void;
@@ -23,6 +33,7 @@ export default function InboxScreen({ onCount, onOpenDraft, onBrowse, refresh }:
   const [toast, setToast] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [finishOnly, setFinishOnly] = useState(false);
   const [q, setQ] = useState('');
 
   const load = useCallback(
@@ -51,14 +62,16 @@ export default function InboxScreen({ onCount, onOpenDraft, onBrowse, refresh }:
     load();
   };
 
+  const pending = useMemo(() => items.filter(finishReason).sort((a, b) => b.id - a.id), [items]);
   const shown = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return items;
-    return items.filter((i) => {
-      const hay = [i.company, i.job_title, i.title, i.body, KIND_LABEL[i.kind] ?? i.kind].join(' ').toLowerCase();
+    const source = finishOnly ? pending : items;
+    if (!words.length) return source;
+    return source.filter((i) => {
+      const hay = [finishReason(i), i.company, i.job_title, i.title, i.body, KIND_LABEL[i.kind] ?? i.kind].join(' ').toLowerCase();
       return words.every((w) => hay.includes(w));
     });
-  }, [items, q]);
+  }, [items, q, pending, finishOnly]);
 
   const openMenu = useCallback((i: InboxItem) =>
     setMenu({ id: i.job_id, company: i.company, title: i.job_title, swipe: i.swipe }), []);
@@ -71,14 +84,25 @@ export default function InboxScreen({ onCount, onOpenDraft, onBrowse, refresh }:
           placeholderTextColor={c.dim} clearButtonMode="while-editing" autoCorrect={false} returnKeyType="search" />
         {!!q && <Pressable onPress={() => setQ('')} hitSlop={10}><Text style={s.clear}>✕</Text></Pressable>}
       </View>
+      <View style={[s.kindRow, { marginHorizontal: 16, marginTop: 10 }]}>
+        {[false, true].map((only) => (
+          <Pressable key={String(only)} accessibilityRole="button" accessibilityState={{ selected: finishOnly === only }}
+            style={finishOnly === only ? s.primary : s.ghost} onPress={() => setFinishOnly(only)}>
+            <Text style={finishOnly === only ? s.primaryText : s.ghostText}>
+              {only ? `Finish on site (${pending.length})` : 'All'}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
       <FlatList
+        key={finishOnly ? 'finish' : 'all'}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: 16, gap: 12 }}
         data={shown}
         keyExtractor={(i) => String(i.id)}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => { setLoading(true); load(); }} tintColor={c.accent} />}
         ListEmptyComponent={
-          <Text style={s.empty}>{error || (q ? `Nothing matches "${q}".` : 'Nothing needs you right now. The agent is working.')}</Text>
+          <Text style={s.empty}>{error || (q ? `Nothing matches "${q}".` : finishOnly ? 'No applications waiting for you on site.' : 'Nothing needs you right now. The agent is working.')}</Text>
         }
         renderItem={({ item }) => <Card item={item} onDone={done} onOpenDraft={onOpenDraft} onBrowse={onBrowse} onMenu={openMenu} />}
       />
@@ -99,6 +123,29 @@ function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
   const more = !!item.job_id && (
     <Pressable onPress={() => onMenu(item)} hitSlop={10} style={s.more}><Text style={s.moreText}>⋯</Text></Pressable>
   );
+
+  const reason = finishReason(item);
+  const url = item.payload?.url || item.url;
+  if (reason && item.kind === 'review_draft' && url) {
+    return (
+      <View style={[s.card, { borderColor: c.warn }]}>
+        <View style={s.kindRow}>
+          <Text style={[s.kind, { flex: 1, color: c.warn }]}>{reason} / Not sent</Text>
+          {more}
+        </View>
+        <Text style={s.title}>{item.company} / {item.job_title}</Text>
+        <Text style={s.body}>{reason === 'CAPTCHA' ? 'Tap Fill, check your answers and complete the CAPTCHA on the site.' : item.body}</Text>
+        <View style={s.row}>
+          <Pressable style={s.ghost} onPress={() => onOpenDraft(item.job_id)}>
+            <Text style={s.ghostText}>Review draft</Text>
+          </Pressable>
+          <Pressable style={s.primary} onPress={() => onBrowse({ url, jobId: item.job_id, company: item.company, role: item.job_title })}>
+            <Text style={s.primaryText}>Finish on site</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   if (item.kind === 'review_draft') {
     return (
@@ -162,8 +209,8 @@ function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
               <Text style={s.ghostText}>I applied</Text>
             </Pressable>
             <Pressable style={s.primary}
-              onPress={() => onBrowse({ url: item.payload?.url || item.url || '', jobId: item.job_id, company: item.company })}>
-              <Text style={s.primaryText}>Open & autofill</Text>
+              onPress={() => onBrowse({ url: item.payload?.url || item.url || '', jobId: item.job_id, company: item.company, role: item.job_title })}>
+              <Text style={s.primaryText}>Finish on site</Text>
             </Pressable>
           </View>
         </>

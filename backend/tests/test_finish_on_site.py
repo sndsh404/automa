@@ -1,0 +1,25 @@
+from unittest.mock import MagicMock
+
+from app import applier
+
+
+def test_submit_challenge_keeps_exact_job_for_manual_completion(monkeypatch):
+    job = {"id": "example:42", "company": "Example", "title": "Backend Intern"}
+    browser, page = MagicMock(), MagicMock()
+    page.inner_text.return_value = "Check the form"
+    page.locator.return_value.first.count.return_value = 1
+    monkeypatch.setattr(applier, "sync_playwright", MagicMock())
+    monkeypatch.setattr(applier, "_open_form", lambda *_: (browser, page, [{"kind": "text", "fkey": "name"}]))
+    monkeypatch.setattr(applier, "_fill", MagicMock())
+    monkeypatch.setattr(applier, "_captcha", MagicMock(side_effect=[False, True, True]))
+    inbox, status, send = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setattr(applier, "_inbox", inbox)
+    monkeypatch.setattr(applier, "_set_status", status)
+    monkeypatch.setattr(applier.notify, "send", send)
+
+    assert applier.submit_final(job, {"name": "Test"}, "") == "needs_review"
+    page.locator.return_value.first.click.assert_called_once()
+    assert status.call_args.args == (job["id"], "needs_review")
+    assert inbox.call_args.kwargs["payload"] == {"finish_reason": "captcha"}
+    send.assert_called_once_with("CAPTCHA - not sent", "Example - Backend Intern\nInbox > Finish on site",
+                                 {"tab": "inbox", "job_id": job["id"]}, urgent=True)

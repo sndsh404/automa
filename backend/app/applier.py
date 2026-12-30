@@ -618,10 +618,13 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
                 ("The site rejected it, NOT sent: " + " | ".join(site_errors)[:300] + "." if site_errors else
                  "The form was still on the page after Submit (most likely a CAPTCHA that couldn't be seen), "
                  "so it was NOT sent."))
-        note += " Finish in the app browser: Open & autofill, then the site's Submit."
+        note += " Tap Finish on site, then Fill. Review the form before submitting."
         _set_status(job["id"], "needs_review", notes=note, screenshot=shot)
-        _inbox("review_draft", job, f'Fix before submit: {job["company"]}', note)
-        notify.send("Your turn", f'{job["company"]}: {note[:120]}', {"tab": "inbox", "job_id": job["id"]}, urgent=True)
+        reason = "captcha" if challenged else "verification" if VERIFY_CODE.search(text) else "form"
+        label = {"captcha": "CAPTCHA", "verification": "Verification code", "form": "Form needs attention"}[reason]
+        _inbox("review_draft", job, f'Fix before submit: {job["company"]}', note, payload={"finish_reason": reason})
+        notify.send(f"{label} - not sent", f'{job["company"]} - {job["title"]}\nInbox > Finish on site',
+                    {"tab": "inbox", "job_id": job["id"]}, urgent=True)
         return "needs_review"
     # Submit was clicked and no error showed, but the confirmation wasn't recognised. It most likely went
     # through: never mark it failed (that invites a duplicate). Gmail sync confirms it when the email arrives.
