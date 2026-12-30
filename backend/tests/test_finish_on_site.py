@@ -13,6 +13,7 @@ def test_submit_challenge_keeps_exact_job_for_manual_completion(monkeypatch):
     monkeypatch.setattr(applier, "_fill", MagicMock())
     monkeypatch.setattr(applier, "_captcha", MagicMock(side_effect=[False, True, True]))
     inbox, status, send = MagicMock(), MagicMock(), MagicMock()
+    inbox.return_value = 71
     monkeypatch.setattr(applier, "_inbox", inbox)
     monkeypatch.setattr(applier, "_set_status", status)
     monkeypatch.setattr(applier.notify, "send", send)
@@ -21,5 +22,5 @@ def test_submit_challenge_keeps_exact_job_for_manual_completion(monkeypatch):
     page.locator.return_value.first.click.assert_called_once()
     assert status.call_args.args == (job["id"], "needs_review")
     assert inbox.call_args.kwargs["payload"] == {"finish_reason": "captcha"}
-    send.assert_called_once_with("CAPTCHA - not sent", "Example - Backend Intern\nInbox > Finish on site",
-                                 {"tab": "inbox", "job_id": job["id"]}, urgent=True)
+    send.assert_called_once_with("CAPTCHA - not sent", "Example - Backend Intern\nAction Center",
+                                 {"tab": "inbox", "job_id": job["id"], "item_id": "71"}, urgent=True)

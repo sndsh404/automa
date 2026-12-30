@@ -79,6 +79,18 @@ removes the busywork, so you can spend your time on the applications that count.
 - One **opt-in exception**: the essay humanizer (`HUMANIZER_ACTOR`, off by default) sends each essay draft to a
   third-party Apify actor.
 
+## Action Center
+
+Open **Actions** to filter pending tasks by category or search by company, role, or issue.
+Each task has one primary category. Swipe the filter row horizontally to see all active categories.
+
+- **Verification, sign-in and form issues** can reopen the employer page. Tap **Fill** if needed, check the role and submit yourself. This opens the saved URL in the app and does not restore the backend browser session.
+- **Review, missing information, documents and consent** open the draft for review. Questions can be answered on their cards.
+- **Check submission** means the site did not show a recognizable confirmation. Check your email or portal before trying again.
+- **Assessments and interviews** use matched messages from optional Gmail sync. Follow the instructions in the original email. Marking a follow-up complete closes the task without submitting another application.
+
+New Expo and ntfy action alerts carry a job ID and task ID. Automa looks up the task on the configured server before opening it. Resolved alerts return to Actions. Older job-only alerts require one unique pending application task. Update the backend and mobile client together to enable these links.
+
 ## How it works
 
 ```mermaid

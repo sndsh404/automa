@@ -926,7 +926,7 @@ def set_status(job_id: str, s: StatusUpdate):
                 continue  # the copy was never queued: nothing to update
             c.execute("UPDATE applications SET status=?, updated_at=? WHERE job_id=?", (s.status, db.now(), i))
             if s.status not in ("queued", "needs_review"):  # done on the site: nothing left to do in the inbox
-                c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind IN ('manual_step','review_draft')", (i,))
+                c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind IN ('manual_step','review_draft','followup')", (i,))
     matching.learn(job_id, s.status)  # outcome = reward signal for the ranking model
     return {"ok": True, "also": ids[1:]}
 

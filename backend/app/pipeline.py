@@ -191,7 +191,7 @@ def close_twin_drafts(c) -> int:
             n += c.execute("UPDATE applications SET status=?, notes='Same posting as one you already applied to', "
                            "updated_at=? WHERE job_id=? AND status IN ('queued','approved','needs_review','manual')",
                            (r["status"], db.now(), i)).rowcount
-            c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind IN ('manual_step','review_draft')", (i,))
+            c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind IN ('manual_step','review_draft','followup')", (i,))
     return n
 
 

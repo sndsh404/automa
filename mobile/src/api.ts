@@ -16,7 +16,7 @@ export type Job = {
 
 export type InboxItem = {
   id: number;
-  kind: 'question' | 'review_draft' | 'manual_step';
+  kind: 'question' | 'review_draft' | 'manual_step' | 'followup';
   job_id: string;
   answer_key: string;
   title: string;

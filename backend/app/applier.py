@@ -227,14 +227,15 @@ def _set_status(job_id: str, status: str, **extra) -> None:
 
 
 def _inbox(kind: str, job: dict, title: str, body: str = "", options=None, answer_key: str = "",
-           payload: dict | None = None) -> None:
+           payload: dict | None = None) -> int:
     with db.conn() as c:
-        dup = c.execute("SELECT 1 FROM inbox WHERE resolved=0 AND kind=? AND job_id=? AND answer_key=? AND title=?",
+        dup = c.execute("SELECT id FROM inbox WHERE resolved=0 AND kind=? AND job_id=? AND answer_key=? AND title=?",
                         (kind, job["id"], answer_key, title)).fetchone()
         if dup:
-            return
-        c.execute("INSERT INTO inbox(kind,job_id,answer_key,title,body,options,payload,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            return dup["id"]
+        cur = c.execute("INSERT INTO inbox(kind,job_id,answer_key,title,body,options,payload,created_at) VALUES(?,?,?,?,?,?,?,?)",
                   (kind, job["id"], answer_key, title, body, json.dumps(options or []), json.dumps(payload or {}), db.now()))
+        return cur.lastrowid
 
 
 def _field_key(f: dict, seen: dict) -> str:
@@ -463,15 +464,45 @@ def refresh_open_drafts() -> int:
     return updated
 
 
+def page_blocker(page) -> str:
+    """Only inspect visible prompts on pages without a usable application form."""
+    if _captcha(page):
+        return "captcha"
+    text = page.inner_text("body")[:4000]
+    if re.search(r"session (?:has )?expired|sign in again", text, re.I):
+        return "session"
+    if VERIFY_CODE.search(text) or re.search(r"verify your (email|phone|identity)|one.time passcode", text, re.I):
+        return "verification"
+    if re.search(r"(sign in|log in|create an account) (to|before)|enter your password", text, re.I):
+        return "login"
+    return "manual"
+
+
+def draft_reason(fields, captcha: bool, blocked: list) -> str:
+    if captcha:
+        return "captcha"
+    missing = False
+    for field in fields:
+        if not field["required"]:
+            continue
+        if re.search(r"\bsignature\b|\bi certify\b|\bi attest\b", field["label"], re.I):
+            return "consent"
+        if not field["value"] or field.get("error"):
+            if field["kind"] == "file" or re.search(r"\b(transcript|portfolio|video|attachment)\b", field["label"], re.I):
+                return "documents"
+            missing = True
+    return "form" if blocked else "missing" if missing else "review"
+
+
 def prepare_draft(job: dict, resume: dict) -> str:
     """Fill the form in a throwaway browser, never submit, and send the full draft to the phone."""
     ats = ats_of(job["url"])
     if ats not in ("greenhouse", "lever", "ashby"):
-        _inbox("manual_step", job, f'Apply on the site: {job["company"]}',
-               f'{ats.title()} needs its own login. Your tailored resume is ready to download in the app.',
+        task = _inbox("manual_step", job, f'Apply on the site: {job["company"]}',
+               f'Complete this {ats.title()} application on the site. Your tailored resume is ready.',
                payload={"url": job["url"]})
         _set_status(job["id"], "manual")
-        notify.send("Manual apply ready", f'{job["company"]} - {job["title"]}', {"tab": "inbox"})
+        notify.send("Manual apply ready", f'{job["company"]} - {job["title"]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)})
         return "manual"
 
     shot = str(config.SCREENSHOTS / f'{job["id"].replace(":", "_")}.png')
@@ -479,12 +510,14 @@ def prepare_draft(job: dict, resume: dict) -> str:
     with sync_playwright() as pw:
         browser, page, fields = _open_form(pw, job)
         if not any(f["kind"] != "file" for f in fields):  # never send you an empty draft
+            reason = page_blocker(page)
             page.screenshot(path=shot, full_page=True)
             browser.close()
-            _inbox("manual_step", job, f'Apply on the site: {job["company"]}',
-                   "The form didn't load for the agent. Open & autofill fills it from your memory.",
-                   payload={"url": job["url"]})
+            task = _inbox("manual_step", job, f'Apply on the site: {job["company"]}',
+                   "Open the application on the site to continue.",
+                   payload={"url": job["url"], "finish_reason": reason})
             _set_status(job["id"], "manual", screenshot=shot)
+            notify.send("Action needed", f'{job["company"]} - {job["title"]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)})
             return "manual"
         keys = {answers.canonical_key(f["label"])[0] for f in fields}
         precise = "street" in keys
@@ -533,16 +566,20 @@ def prepare_draft(job: dict, resume: dict) -> str:
     _set_status(job["id"], "needs_review", screenshot=shot, draft=json.dumps(payload), notes="")
     with db.conn() as c:
         c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind='review_draft' AND resolved=0", (job["id"],))
-    _inbox("review_draft", job, f'Review draft: {job["company"]}', job["title"])
+    _inbox("review_draft", job, f'Review draft: {job["company"]}', job["title"],
+           payload={"finish_reason": draft_reason(draft, captcha, blocked), "destination": "review"})
     return "needs_review"  # pipeline writes the essays, then calls announce()
 
 
 def announce(job: dict) -> None:
     """The "Draft ready" alert, once the essays are written too."""
     with db.conn() as c:
-        r = c.execute("SELECT draft FROM applications WHERE job_id=? AND status='needs_review'", (job["id"],)).fetchone()
+        r = c.execute("SELECT a.draft, i.id FROM applications a LEFT JOIN inbox i ON i.job_id=a.job_id AND i.kind='review_draft' AND i.resolved=0 "
+                      "WHERE a.job_id=? AND a.status='needs_review' "
+                      "ORDER BY i.id DESC LIMIT 1", (job["id"],)).fetchone()
     if not r:
         return  # you already handled it
+    task = r["id"] or _inbox("review_draft", job, f'Review draft: {job["company"]}', job["title"])
     d = json.loads(r["draft"] or "{}")
     blocked, missing = d.get("blocked", []), d.get("missing", 0)
     essays = [f["essay"]["status"] for f in d.get("fields", []) if f.get("essay")]
@@ -552,7 +589,7 @@ def announce(job: dict) -> None:
                         "the form says not to use AI" if d.get("ai_ban") else "") if t]
     msg = (f"can't be completed as-is ({blocked[0][:80]}), skip it?" if blocked else
            ", ".join(todo) or "everything filled, check and approve")
-    notify.send(f'Draft ready: {job["company"]}', f'{job["title"]}: {msg}.', {"tab": "inbox", "job_id": job["id"]})
+    notify.send(f'Draft ready: {job["company"]}', f'{job["title"]}: {msg}.', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)})
 
 
 def submit_final(job: dict, values: dict, resume_path: str) -> str:
@@ -580,8 +617,9 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             page.screenshot(path=shot, full_page=True)
             browser.close()
             _set_status(job["id"], "needs_review", notes="; ".join(problems)[:1000], screenshot=shot)
-            _inbox("review_draft", job, f'Fix before submit: {job["company"]}', "; ".join(problems)[:500])
-            notify.send("Couldn't submit yet", f'{job["company"]}: {problems[0]}', {"tab": "inbox"}, urgent=True)
+            task = _inbox("review_draft", job, f'Fix before submit: {job["company"]}', "; ".join(problems)[:500],
+                   payload={"finish_reason": "captcha" if any("CAPTCHA" in x for x in problems) else "form"})
+            notify.send("Couldn't submit yet", f'{job["company"]}: {problems[0]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
             return "needs_review"
         submit = page.locator(SUBMIT_BUTTON).first
         clicked_at = time.time()
@@ -618,17 +656,19 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
                 ("The site rejected it, NOT sent: " + " | ".join(site_errors)[:300] + "." if site_errors else
                  "The form was still on the page after Submit (most likely a CAPTCHA that couldn't be seen), "
                  "so it was NOT sent."))
-        note += " Tap Finish on site, then Fill. Review the form before submitting."
+        note += " Open the form, then tap Fill. Review the form before submitting."
         _set_status(job["id"], "needs_review", notes=note, screenshot=shot)
         reason = "captcha" if challenged else "verification" if VERIFY_CODE.search(text) else "form"
         label = {"captcha": "CAPTCHA", "verification": "Verification code", "form": "Form needs attention"}[reason]
-        _inbox("review_draft", job, f'Fix before submit: {job["company"]}', note, payload={"finish_reason": reason})
-        notify.send(f"{label} - not sent", f'{job["company"]} - {job["title"]}\nInbox > Finish on site',
-                    {"tab": "inbox", "job_id": job["id"]}, urgent=True)
+        task = _inbox("review_draft", job, f'Fix before submit: {job["company"]}', note, payload={"finish_reason": reason})
+        notify.send(f"{label} - not sent", f'{job["company"]} - {job["title"]}\nAction Center',
+                    {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
         return "needs_review"
     # Submit was clicked and no error showed, but the confirmation wasn't recognised. It most likely went
     # through: never mark it failed (that invites a duplicate). Gmail sync confirms it when the email arrives.
     note = "Submitted, but the confirmation page wasn't recognised. Check the screenshot or your email before re-applying."
     _set_status(job["id"], "submitted", screenshot=shot, notes=note)
-    notify.send("Submitted (unconfirmed)", f'{job["company"]} - {job["title"]}', {"tab": "tracker"}, urgent=True)
+    task = _inbox("followup", job, "Check submission", "Check your email or the employer portal before trying again. Do not resubmit.",
+           payload={"finish_reason": "confirmation"})
+    notify.send("Check submission", f'{job["company"]} - {job["title"]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
     return "submitted"

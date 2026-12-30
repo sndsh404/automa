@@ -1,3 +1,4 @@
+import { parseLink, type Target } from './src/actions';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
@@ -21,7 +22,7 @@ import { c, glass, radius } from './src/theme';
 type Tab = 'swipe' | 'inbox' | 'tracker' | 'people' | 'profile';
 const TABS: { key: Tab; label: string; icon: string }[] = [
   { key: 'swipe', label: 'Matches', icon: '♥' },
-  { key: 'inbox', label: 'Inbox', icon: '✉' },
+  { key: 'inbox', label: 'Actions', icon: '✉' },
   { key: 'tracker', label: 'Tracker', icon: '▤' },
   { key: 'people', label: 'People', icon: '⚇' },
   { key: 'profile', label: 'Profile', icon: '◉' },
@@ -53,33 +54,57 @@ function Shell() {
   const [seen, setSeen] = useState<Record<Tab, boolean>>({ swipe: true, inbox: true, tracker: false, people: false, profile: false });
   const open = useCallback((t: Tab) => { setTab(t); setSeen((v) => (v[t] ? v : { ...v, [t]: true })); }, []);
 
+  const [target, setTarget] = useState<Target | null>(null);
+  const handled = useCallback(() => setTarget(null), []);
+
   useEffect(() => {
-    loadSettings().then((s) => {
-      if (!s.server) open('profile');
+    let live = true;
+    let received = false;
+    let lastId = '';
+    const route = (data: Record<string, unknown>) => {
+      const next = TABS.find(t => t.key === data.tab);
+      if (!next || !live) return;
+      received = true;
+      setReviewing(null);
+      setBrowsing(null);
+      setIdeas(false);
+      setCityEvents(false);
+      setOpps(Boolean(data.opps));
+      open(next.key);
+      setTarget(next.key === 'inbox' && typeof data.job_id === 'string' && data.job_id
+        ? { job: data.job_id, item: typeof data.item_id === 'string' ? data.item_id : undefined } : null);
+      bump();
+    };
+    const response = (r: Notifications.NotificationResponse) => {
+      const req = r.notification.request;
+      if (req.identifier === lastId) return;
+      lastId = req.identifier;
+      route(req.content.data ?? {});
+      Notifications.clearLastNotificationResponse();
+    };
+    const sub = Notifications.addNotificationResponseReceivedListener(response);
+    const linkSub = Linking.addEventListener('url', e => {
+      const link = parseLink(e.url);
+      if (link) route(link);
+    });
+    Promise.all([loadSettings(), Linking.getInitialURL().catch(() => null)]).then(([settings, url]) => {
+      if (!live) return;
+      const link = url && parseLink(url);
+      const initial = Notifications.getLastNotificationResponse();
+      if (!received && link) {
+        route(link);
+        if (initial) Notifications.clearLastNotificationResponse();
+      } else if (!received && initial) response(initial);
+      if (!settings.server) open('profile');
       else registerForPush();
       setReady(true);
     });
-    // Tapping a notification jumps to the tab it points at.
-    const sub = Notifications.addNotificationResponseReceivedListener((r) => {
-      const data = r.notification.request.content.data ?? {};
-      if (data.tab) open(data.tab as Tab);
-      if (data.opps) setOpps(true);
-      if (data.tab === 'inbox' && typeof data.job_id === 'string') setReviewing(data.job_id); // "Draft ready"
-    });
-    // ntfy notifications open automa://inbox?job=<id>
-    const openLink = (url?: string | null) => {
-      const m = url?.match(/^automa:\/\/(\w+)(?:\?job=([^&]+))?/);
-      if (!m) return;
-      if (TABS.some((t) => t.key === m[1])) open(m[1] as Tab);
-      if (m[2]) setReviewing(decodeURIComponent(m[2]));
-    };
-    Linking.getInitialURL().then(openLink);
-    const linkSub = Linking.addEventListener('url', (e) => openLink(e.url));
     return () => {
+      live = false;
       sub.remove();
       linkSub.remove();
     };
-  }, []);
+  }, [open, bump]);
 
   const onConnected = useCallback(() => {
     registerForPush();
@@ -94,7 +119,7 @@ function Shell() {
       {/* the browser covers the app instead of replacing it, so the tabs underneath keep their scroll position */}
       {browsing && (
         <Backdrop style={[StyleSheet.absoluteFill, { zIndex: 10, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-          <BrowserScreen target={browsing} onClose={() => { setBrowsing(null); bump(); }} />
+          <BrowserScreen key={browsing.jobId || browsing.url} target={browsing} onClose={() => { setBrowsing(null); bump(); }} />
         </Backdrop>
       )}
       <View style={s.header}>
@@ -110,11 +135,11 @@ function Shell() {
       {ideas && <IdeasScreen onClose={() => setIdeas(false)} />}
       {cityEvents && <EventsScreen onClose={() => setCityEvents(false)} />}
       <View style={{ flex: 1 }} key={epoch}>
-        {reviewing && <ReviewScreen jobId={reviewing} onBrowse={setBrowsing} onClose={() => { setReviewing(null); bump(); }} />}
+        {reviewing && <ReviewScreen key={reviewing} jobId={reviewing} onBrowse={setBrowsing} onClose={() => { setReviewing(null); bump(); }} />}
         {/* Tabs stay mounted once opened, so switching back is instant (no reload, scroll kept). */}
         <Pane show={!reviewing && tab === 'swipe'} seen={seen.swipe}><SwipeScreen onBrowse={setBrowsing} /></Pane>
         <Pane show={!reviewing && tab === 'inbox'} seen={seen.inbox}>
-          <InboxScreen onCount={setInboxCount} onOpenDraft={setReviewing} onBrowse={setBrowsing} refresh={refresh} />
+          <InboxScreen target={target} onHandled={handled} onCount={setInboxCount} onOpenDraft={setReviewing} onBrowse={setBrowsing} refresh={refresh} />
         </Pane>
         <Pane show={!reviewing && tab === 'tracker'} seen={seen.tracker}><TrackerScreen onBrowse={setBrowsing} refresh={refresh} /></Pane>
         <Pane show={!reviewing && tab === 'people'} seen={seen.people}><PeopleScreen /></Pane>
@@ -126,7 +151,7 @@ function Shell() {
           {TABS.map((t) => {
             const on = tab === t.key;
             return (
-              <Pressable key={t.key} style={[s.tab, on && s.tabOn]} onPress={() => { setReviewing(null); open(t.key); }}>
+              <Pressable key={t.key} style={[s.tab, on && s.tabOn]} onPress={() => { setTarget(null); setReviewing(null); open(t.key); }}>
                 <View>
                   <Text style={[s.icon, on && { color: c.accent }]}>{t.icon}</Text>
                   {t.key === 'inbox' && inboxCount > 0 && (

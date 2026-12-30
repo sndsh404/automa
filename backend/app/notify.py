@@ -29,6 +29,8 @@ def send(title: str, body: str, data: dict | None = None, urgent: bool = False) 
         tab = data.get("tab")
         if tab:
             headers["Click"] = f"automa://{tab}" + (f'?job={quote(data["job_id"], safe="")}' if data.get("job_id") else "")
+            if data.get("job_id") and data.get("item_id"):
+                headers["Click"] += "&item=" + quote(data["item_id"], safe="")
         _post(f"https://ntfy.sh/{config.NTFY_TOPIC}", content=body.encode(), headers=headers)
 
 

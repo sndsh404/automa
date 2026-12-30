@@ -7,6 +7,7 @@ with plain rules (free, no LLM):
 """
 import email
 import imaplib
+import json
 import logging
 import os
 import re
@@ -97,7 +98,8 @@ def _norm(company: str) -> str:
 
 def classify(subject: str, body: str) -> str | None:
     text = f"{subject}\n{body}"
-    if not JOBISH.search(text):
+    if not JOBISH.search(text) and not re.search(
+            r"\b(?:complete|take|start) (?:your|the) (?:online|coding|technical) assessment\b", subject, re.I):
         return None
     for kind, pat in RULES:
         if pat.search(text):
@@ -154,6 +156,9 @@ def match_application(sender: str, subject: str, body: str, apps: list[dict]) ->
         s += len(co) / 1000  # prefer the more specific company name
         if s > best_score:
             best, best_score = a, s
+        elif s == best_score:
+            # Never attach a follow-up to a role based on database order.
+            best = None
     return best
 
 
@@ -225,16 +230,27 @@ def _handle(msg: email.message.Message, apps: list[dict]) -> int:
         c.execute("INSERT OR IGNORE INTO emails(msg_id,job_id,kind,subject,sender,snippet,received_at) "
                   "VALUES(?,?,?,?,?,?,?)", (msg_id, app["job_id"], kind, subject[:300], sender[:200], body[:500], received))
         cur = c.execute("SELECT status FROM applications WHERE job_id=?", (app["job_id"],)).fetchone()["status"]
+        if cur == kind == "submitted":
+            c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind='followup' AND title='Check submission'",
+                      (app["job_id"],))
         if cur == kind or cur not in MOVES[kind]:
             return 0
         c.execute("UPDATE applications SET status=?, updated_at=?, notes=? WHERE job_id=?",
                   (kind, db.now(), f"From email: {subject[:200]}", app["job_id"]))
-        c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind IN ('manual_step','review_draft')", (app["job_id"],))
+        c.execute("UPDATE inbox SET resolved=1 WHERE job_id=? AND kind IN ('manual_step','review_draft','followup')", (app["job_id"],))
+        if kind == "interview":
+            assessment = re.search(r"assessment|coding (challenge|test)|hackerrank|codesignal|codility|hirevue",
+                                   subject + " " + body[:1200], re.I)
+            reason = "assessment" if assessment else "interview"
+            task = c.execute("INSERT INTO inbox(kind,job_id,title,body,payload,created_at) VALUES('followup',?,?,?,?,?)",
+                      (app["job_id"], "Assessment" if assessment else "Interview", subject[:200],
+                       json.dumps({"finish_reason": reason}), db.now())).lastrowid
     app["status"] = kind
     matching.learn(app["job_id"], kind)
     title = {"submitted": "Application confirmed", "interview": "Interview / assessment",
              "rejected": "Rejection", "offer": "Offer!"}[kind]
-    notify.send(f'{title}: {app["company"]}', subject[:180], {"tab": "tracker"}, urgent=kind in ("interview", "offer"))
+    target = {"tab": "inbox", "job_id": app["job_id"], "item_id": str(task)} if kind == "interview" else {"tab": "tracker"}
+    notify.send(f'{title}: {app["company"]}', subject[:180], target, urgent=kind in ("interview", "offer"))
     return 1
 
 
