@@ -406,7 +406,7 @@ def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False, allow_
         part = "year" if any(re.fullmatch(r"(19|20)\d\d", o) for o in opts) else "month"
         label = (f"graduation {part}" if label.lower().startswith("end") else f"education start {part}")
     res = answers.resolve(label, opts, job["company"], precise, two_majors,
-                          answers.grad_fit(job.get("description", "")))
+                          answers.grad_fit(job.get("description", "")), job.get("locations"))
     source = res["source"] if res["answer"] else "blank"
     if res["answer"] and not certain:
         source = "fuzzy"  # the review screen lists these under "Check these"
@@ -414,14 +414,22 @@ def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False, allow_
             "confidence": res["confidence"], **({"note": res["note"]} if res.get("note") else {})}
 
 
-def refill(f: dict, company: str) -> bool:
+def doubtful(f: dict, company: str, locations=None) -> bool:
+    """A saved draft holds an answer that today's stricter reading of the question wouldn't give."""
+    if not f.get("value") or f["kind"] == "file" or f.get("source") not in ("memory", "profile", "fuzzy") \
+            or not answers.is_checked(f["label"]):
+        return False
+    return answers.resolve(f["label"], f.get("options") or [], company, locations=locations)["answer"] != f["value"]
+
+
+def refill(f: dict, company: str, locations=None) -> bool:
     """Fill a blank draft field from answers saved since it was drafted. False: still nothing."""
     route, certain = questions.of_field(f)
     if route in questions.YOURS:
         val = answers.essay_answer(company, f["label"])
         res = {"answer": val, "source": "essay", "key": answers.essay_key(company, f["label"]), "confidence": 1}
     else:
-        res = answers.resolve(f["label"], f.get("options") or [], company)
+        res = answers.resolve(f["label"], f.get("options") or [], company, locations=locations)
     if not res["answer"]:
         return False
     f.update(value=res["answer"], source=res["source"] if certain or route in questions.YOURS else "fuzzy",
@@ -436,7 +444,7 @@ def refresh_open_drafts() -> int:
     Approval re-fills the form from these values, so nothing needs to be re-drafted."""
     updated = 0
     with db.conn() as c:
-        rows = c.execute("SELECT a.job_id, j.company FROM applications a JOIN jobs j ON j.id=a.job_id "
+        rows = c.execute("SELECT a.job_id, j.company, j.locations FROM applications a JOIN jobs j ON j.id=a.job_id "
                          "WHERE a.status='needs_review'").fetchall()
     for r in rows:
         changed = False
@@ -447,7 +455,7 @@ def refresh_open_drafts() -> int:
                 if f.get("value") or f.get("error") or f["kind"] == "file" or f["label"] == "(unlabeled)" \
                         or essay_flow.is_drafting(f):
                     continue
-                changed = refill(f, r["company"]) or changed
+                changed = refill(f, r["company"], db.row(r)["locations"]) or changed
             if changed:
                 draft["missing"] = essay_flow.count_missing(draft)
         db.update_draft(r["job_id"], fill, ("needs_review",))

@@ -23,7 +23,7 @@ FACTS = [
     "Please share your LinkedIn profile URL",
 ]
 UNSURE = [
-    "Which state of the art paper excites you?",
+    "Which university course shaped you the most?",
     "What did you learn at university that applies here?",
     "What draws you to this location?",
     "What is your expected hourly rate for this internship?",

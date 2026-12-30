@@ -12,7 +12,7 @@ from datetime import datetime
 
 from rapidfuzz import fuzz, process
 
-from . import db, profile as profile_mod
+from . import db, profile as profile_mod, work_auth
 
 # (key, pattern, sensitive). Order matters: first match wins.
 CANONICAL = [
@@ -32,7 +32,8 @@ CANONICAL = [
     ("phone_ext", r"\b(phone )?extension\b|^ext\.?$", False),
     ("phone_type", r"\b(phone )?device type\b|\bphone type\b", False),
     ("phone_code", r"\b(country )?phone code\b|\bcountry (calling )?code\b", False),
-    ("phone", r"\b(phone|mobile|cell)\b", False),
+    # "Mobile" and "Cell number", not "Mobile development experience"
+    ("phone", r"\bphone\b(?! (interview|screen|call))|\b(mobile|cell)\b(?!\s+[a-z])|\b(mobile|cell) (number|no\b|tel)", False),
     ("linkedin", r"\blinkedin\b", False),
     ("github", r"\bgithub\b", False),
     ("website", r"\b(website|portfolio|personal site|blog)\b", False),
@@ -47,7 +48,9 @@ CANONICAL = [
     ("street", r"\b(street|address line ?1|mailing address|home address|^address)\b", True),
     ("zip", r"\b(zip|postal)\b", False),
     ("city", r"^city\b|\bcity\b", False),
-    ("state", r"\b(state|province)\b(?!ment)", False),
+    # the place, not the verb ("Please state your GPA") or "state of the art"
+    ("state", r"(?<!please )(?<!clearly )(?<!briefly )\b(state|province)\b(?! of residen)"
+              r"(?!ment|[- ](of|your|the|any|if|whether|why|how|which|what|reasons?)\b)|\bstate of residen", False),
     # Your address country, never the export-control "country or countries of which you are a current
     # citizen or national": that one is citizenship (asked below), and answering it with the address is false.
     ("country", r"^(?!.*\b(citizen|citizenship|nationals?|nationality)\b).*\bcountry\b", False),
@@ -101,12 +104,114 @@ def normalize(q: str) -> str:
     return re.sub(r"\s+", " ", q).strip()
 
 
+# ---------- is a question that contains a keyword really about that fact of yours? ----------
+CONTACT_KEYS = {"email", "phone", "phone_ext", "phone_type", "phone_code", "linkedin", "github", "website"}
+NAME_KEYS = {"first_name", "last_name", "preferred_name", "full_name"}
+PLACE_KEYS = {"street", "zip", "city", "state", "country", "location"}
+SCHOOL_KEYS = {"school", "degree", "major", "major2", "gpa", "edu_start_month", "edu_start_year", "grad_month", "grad_year",
+               "graduation", "fulltime_student"}
+YES_NO_KEYS = {"relocate", "onsite", "age_18", "background_check", "non_compete"}
+NOT_ABOUT_YOU = {"referrer_name", "referral", "how_heard", "signature", "attest", "military"}  # may name other people
+RELATIVE = re.compile(r"\b(spouse|partner'?s|parents?'?s?|guardian'?s?|relatives?|family members?|mother'?s?|father'?s?|sibling'?s?|"
+                      r"brother'?s?|sister'?s?|child(ren)?'?s?|friend'?s?|roommate'?s?)\b")
+OTHER_PERSON = re.compile(r"\b(references?'?s?|referees?|emergency|next of kin|supervisor'?s?|professor'?s?|advis[eo]r'?s?|mentor'?s?|"
+                          r"coach'?s?|teacher'?s?|counselor'?s?|previous|former|prior|last (employer|company|job|position))\b|"
+                          r"\b(company|employer|business|organi[sz]ation|current job)('s)? "
+                          r"(name|phone|e-?mail|address|street|website|url|city|state|zip|country|location|linkedin)\b")
+THEIR_PERSON = re.compile(r"\b(hiring manager|recruiter|interviewer|manager)('?s)?\b")  # differs at every company
+HIGH_SCHOOL = re.compile(r"\b(high|secondary|middle|elementary|preparatory|prep)[- ]?school\b|\bged\b")
+OTHER_SCHOOL = re.compile(r"\b(previous|prior|former|other|another|transfer\w*|last|second|additional|graduate|exchange) "
+                          r"(school|college|university|institution|degree)s?\b")
+OTHER_INBOX = re.compile(r"\b(school|university|college|student|work|business|company)('s)? (e-?mail|phone)\b|\.edu\b")
+SCHOOL_DETAIL = re.compile(r"\b(school|university|college|institution|degree|major|discipline)('s)? (\w+ )?"
+                           r"(e-?mail|address|street|city|state|zip|country|location|phone|website|url|id|code|start|started|began|begin)\b|"
+                           r"\bmajor (projects?|challenges?|responsibilit\w+|achievements?|clients?|strengths?|skills?|gpa)\b")
+BIRTH = re.compile(r"\b(birth|born|maiden|origin|passport|tax|home country|permanent)\b")
+WISH = re.compile(r"\b(prefer\w*|desired?|which|office|work(ing)?|job|target|choice|interested|willing|want|ideal)\b")
+LIVES = re.compile(r"\b(current(ly)?|live|living|reside\w*|residence|based|located|home|mailing)\b")
+SKILL = re.compile(r"\b(experience|years|proficien\w*|familiar\w*|skills?|expertise|actions|copilot|marketing|campaigns?|"
+                   r"development|design|learning)\b")
+REVERSED = re.compile(r"\b(unable|not|unwilling|cannot|can'?t|won'?t|don'?t|wouldn'?t|under|younger|refuse|opposed|object\w*|"
+                      r"concerns?|issues?|problems?|prevent\w*|failed|anything)\b")
+OPEN_QUESTION = re.compile(r"\b(what|which|when|where|how (many|much|often|long|soon|far))\b")
+RELOCATION_HELP = re.compile(r"\brelocation (assistance|package|support|costs?|stipend|expenses|reimbursement|bonus)\b|"
+                             r"\byou (require|need)\b.{0,20}\brelocat")
+US_PERSON = re.compile(r"\bcitizens?\b.*\b(permanent resident|green card|national|refugee|asylee|u\.?s\.? person)")
+
+
+def _asks_for(key: str, n: str, question: str) -> str:
+    """The fact this question wants: `key`, a closer one, or
+    ask       something only you can answer; reused only for this exact question
+    ask_here  the same, but it changes with the company"""
+    if key in NOT_ABOUT_YOU:
+        return key
+    if RELATIVE.search(n):
+        return "ask"
+    if key == "citizenship":
+        if work_auth.scope(question) == "foreign" or re.search(r"\b(not|clearance|dual|hold any|naturali[sz]ed)\b", n):
+            return "ask"
+        return "us_person" if US_PERSON.search(n) else key
+    if key in CONTACT_KEYS | NAME_KEYS | PLACE_KEYS and THEIR_PERSON.search(n):
+        return "ask_here"
+    if key in CONTACT_KEYS | NAME_KEYS | PLACE_KEYS and OTHER_PERSON.search(n):
+        return "ask"
+    if key in CONTACT_KEYS and (SKILL.search(n) or OTHER_INBOX.search(n)):
+        return "ask"
+    if key in PLACE_KEYS:
+        if BIRTH.search(n):
+            return "ask"
+        if key != "street" and WISH.search(n) and not LIVES.search(n):
+            return "ask_here"
+    if key in SCHOOL_KEYS:
+        if HIGH_SCHOOL.search(n) or OTHER_SCHOOL.search(n):
+            return "ask"
+        if key in ("school", "degree", "major") and not SCHOOL_DETAIL.search(n):
+            # "University GPA", "College graduation year": the detail is what they want
+            closer = next((k for k, pat, _ in CANONICAL if k in ("gpa", "grad_month", "grad_year", "graduation")
+                           and re.search(pat, n)), None)
+            if closer:
+                return "ask" if re.search(r"\b(and|or)\b|/|&", n) else _asks_for(closer, n, question)
+        if SCHOOL_DETAIL.search(n) or (key == "gpa" and re.search(r"\bgpa scale\b|\bmax(imum)?\b|\bmajor\b|\btechnical\b", n)):
+            return "ask"
+    if key == "start_date" and re.search(r"\b(interview\w*|hours?|weekly|days|times|schedule|employment|previous|prior|last|"
+                                         r"current (job|position|role|employer))\b", n):
+        return "ask"
+    if key == "salary" and re.search(r"\b(current|previous|prior|last|acceptable|agree|comfortable|ok(ay)?)\b", n):
+        return "ask"
+    if key in YES_NO_KEYS:
+        # judge the sentence that asks, not "We do not cover moving costs. Are you willing to relocate?"
+        asked = [s for s in re.findall(r"[^.?!]+[?]", n)] or [n]
+        if any(REVERSED.search(s) or OPEN_QUESTION.search(s) for s in asked) or RELOCATION_HELP.search(n):
+            return "ask"
+    return key
+
+
 def canonical_key(question: str) -> tuple[str | None, bool]:
+    """(key, sensitive). A keyword alone isn't enough: "Reference email" has one, but it isn't your email. Such a
+    question gets the key "ask:<question>", so it stays blank until you answer that exact question."""
     n = question.lower().strip()
+    q = normalize(question)[:120]
     for key, pat, sensitive in CANONICAL:
+        if work_auth.is_topic(question) and key == "sponsorship_future":  # every topic question, whatever its keyword
+            where, kind = work_auth.scope(question), work_auth.kind(question)
+            if where == "here":
+                return "auth_here", True
+            if where != "foreign" and kind == "authorized":
+                return "authorized_us", True
+            if where != "foreign" and kind == "sponsorship" and not (
+                    work_auth.NOW_ONLY.search(question) and not work_auth.FUTURE.search(question)):
+                return "sponsorship_future", True
+            return f"ask:{q}" if where else "auth_here", True
         if re.search(pat, n):
-            return key, sensitive
+            wanted = _asks_for(key, n, question)
+            return (f"{wanted}:{q}" if wanted in ("ask", "ask_here") else wanted), sensitive
     return None, False
+
+
+def is_checked(question: str) -> bool:
+    """Questions older versions answered by keyword alone, and may have answered wrongly."""
+    key = canonical_key(question)[0] or ""
+    return work_auth.is_topic(question) or key.split(":")[0] in ("ask", "ask_here", "us_person")
 
 
 MONTHS = {m[:3]: i + 1 for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july",
@@ -204,16 +309,71 @@ def _from_profile(key: str, precise_address: bool, grad: str | None = None) -> s
     return values.get(key) or None
 
 
+def misread(key: str, question: str) -> bool:
+    """A shared fact whose last saved question wasn't asking for it. Older versions saved a corrected "authorized without
+    sponsorship? No" as "needs sponsorship: No". Such a row is ignored, never changed: startup() asks you again."""
+    if key.startswith(("ask", "q:", "essay:")):
+        return False
+    now = canonical_key(question)[0] or ""
+    return now.startswith("ask") or (key in ("authorized_us", "sponsorship_future") and now != key)
+
+
+def _work_auth(question: str, key: str, options: list[str], company: str, locations) -> dict:
+    """Your saved answer to this exact question, else what your two saved facts prove, else blank."""
+    country = work_auth.country_of(locations, US_STATES.values())
+    named = work_auth.scope(question)
+    saved = _stored(key) if key.startswith("ask:") else None
+    val = saved or work_auth.answer(question, _stored("authorized_us"), _stored("sponsorship_future"), country)
+    if named != "us" and named != "foreign" and (key == "auth_here" or country == "foreign"):
+        key = None  # "the country of this job": true for one job only, so never remembered
+    # "Are you authorized to work?" on a job whose country isn't known: show it under "Check these"
+    sure = saved or named == "us" or country == "us"
+    chosen = None
+    if val:
+        chosen = work_auth.pick(val, options) if work_auth.yes_no(val) else pick_option(val, options)
+    return {"answer": chosen, "key": key, "confidence": 0.97 if chosen else 0,
+            "source": ("memory" if sure else "fuzzy") if chosen else "unknown", "sensitive": True}
+
+
+def _citizenship(key: str) -> str | None:
+    """"Are you a US citizen?" and "a US citizen, permanent resident or refugee?" have different answers."""
+    with db.conn() as c:
+        rows = {r["key"]: r for r in c.execute("SELECT key, question, answer FROM answers WHERE key IN ('citizenship','us_person')")
+                if not misread(r["key"], r["question"])}
+    own = rows.get("citizenship")
+    # older versions saved both wordings under `citizenship`
+    asked_wide = bool(own and US_PERSON.search(own["question"].lower()))
+    if key == "us_person":
+        if rows.get("us_person"):
+            return rows["us_person"]["answer"]
+        return own["answer"] if own and (asked_wide or work_auth.yes_no(own["answer"]) == "Yes") else None
+    if own and not (asked_wide and work_auth.yes_no(own["answer"]) == "Yes"):
+        return own["answer"]
+    return "No" if work_auth.yes_no((rows.get("us_person") or {"answer": ""})["answer"]) == "No" else None
+
+
 def _stored(key: str) -> str | None:
     with db.conn() as c:
-        r = c.execute("SELECT answer FROM answers WHERE key=?", (key,)).fetchone()
-    return r["answer"] if r and r["answer"] not in (None, "") else None
+        r = c.execute("SELECT question, answer FROM answers WHERE key=?", (key,)).fetchone()
+    return r["answer"] if r and r["answer"] not in (None, "") and not misread(key, r["question"]) else None
+
+
+FILLER = set("a an the of in with for to and or your you do does did have has had are is was were please what which how many much "
+             "any at on by my i we our this that be can will would us if enter provide select list".split())
+
+
+def _same_subject(a: str, b: str) -> bool:
+    """Similar wording isn't enough: "years of Python" and "years of Java" differ in the one word that matters."""
+    x, y = (set(normalize(t).split()) - FILLER for t in (a, b))
+    if x - y and y - x:
+        return False
+    return x == y or not (re.search(r"\byears?\b|\bhow (many|much|long)\b|\bexperience\b|\bproficien", f"{a} {b}", re.I))
 
 
 def _fuzzy_stored(question: str) -> tuple[str | None, float]:
     with db.conn() as c:
         rows = c.execute("SELECT key, question, answer FROM answers WHERE answer IS NOT NULL "
-                         "AND key NOT LIKE 'essay:%'").fetchall()
+                         "AND key NOT LIKE 'essay:%' AND key NOT LIKE 'ask%' AND sensitive=0").fetchall()
     if not rows:
         return None, 0
     choices = {r["key"]: normalize(r["question"]) for r in rows}
@@ -224,7 +384,7 @@ def _fuzzy_stored(question: str) -> tuple[str | None, float]:
     elif words == 2:  # "SAT Score" may match "SAT or ACT Score", never a long question that merely contains it
         short = {k: q for k, q in choices.items() if len(q.split()) <= 5}
         hit = process.extractOne(normalize(question), short, scorer=fuzz.token_set_ratio) if short else None
-    if hit and hit[1] >= 90:
+    if hit and hit[1] >= 90 and _same_subject(question, hit[0]):
         ans = next(r["answer"] for r in rows if r["key"] == hit[2])
         return ans, hit[1] / 100
     return None, 0
@@ -400,20 +560,30 @@ def _per_company_default(base: str, company: str) -> str:
 
 
 def resolve(question: str, options: list[str] | None = None, company: str = "",
-            precise_address: bool = False, two_majors: bool = False, grad: str | None = None) -> dict:
+            precise_address: bool = False, two_majors: bool = False, grad: str | None = None,
+            locations=None) -> dict:
     """Returns {answer, key, confidence, source}. answer None means: ask the user.
     two_majors: the form also has a second-major field, so this one gets only your first major.
-    grad: the graduation date ("YYYY-MM") that fits this posting (grad_fit), when it isn't your default."""
+    grad: the graduation date ("YYYY-MM") that fits this posting (grad_fit), when it isn't your default.
+    locations: where the job is, for "authorized to work in this country?"."""
     options = options or []
-    special = _special(question, options, grad)
+    key, sensitive = canonical_key(question)
+    if work_auth.is_topic(question) and key != "visa_status":
+        return _work_auth(question, key or "", options, company, locations)
+    asks_you = (key or "").startswith(("ask:", "ask_here:"))
+    special = None if asks_you else _special(question, options, grad)
     if special:
         return {"answer": special, "key": None, "confidence": 0.95, "source": "profile"}
-    key, sensitive = canonical_key(question)
+    if (key or "").startswith("ask_here:"):
+        key = f"ask_here:{company.lower()}:{key.split(':', 1)[1]}" if company else None
+        if not key:
+            return {"answer": None, "key": None, "confidence": 0, "source": "unknown", "sensitive": sensitive}
     if key in PER_COMPANY and company:
         key = f"{key}:{company.lower()}"
     if key:
         base = key.split(":")[0]
-        val = _from_profile(base, precise_address, grad) or _stored(key)
+        val = _citizenship(key) if key in ("citizenship", "us_person") else \
+            _from_profile(base, precise_address, grad) or _stored(key)
         if not val and base in PER_COMPANY and company:
             val = _per_company_default(base, company)
         if val and base == "salary" and re.search(r"\b(annual|yearly|per year|a year|base salary)\b", question, re.I) \

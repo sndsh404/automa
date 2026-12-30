@@ -1,7 +1,7 @@
 """Read-only check for essays and profile facts that were mixed up before question routing existed.
 
 Run from backend/:  python check_saved_answers.py
-Lists saved profile answers that look like essays, and open drafts with a profile fact in an essay question.
+Lists saved profile answers that look like essays or came from a misread question, and open drafts with a profile fact in an essay question.
 It opens the database read-only and changes nothing; you decide what to fix. The output is personal: don't commit it.
 """
 import json
@@ -27,6 +27,12 @@ def long_facts(c: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows if r["key"].split(":")[0] in KEYS]
 
 
+def misread(c: sqlite3.Connection) -> list[dict]:
+    """Shared facts last saved from a question that asked something else ("authorized without sponsorship?")."""
+    return [dict(r) for r in c.execute("SELECT key, question, answer FROM answers WHERE answer <> '' ORDER BY key")
+            if answers.misread(r["key"], r["question"] or "")]
+
+
 def misfilled(c: sqlite3.Connection) -> list[dict]:
     """Fields of drafts awaiting review that hold a non-essay value but now ask for your own words."""
     rows = c.execute("SELECT a.job_id, a.draft, j.company FROM applications a JOIN jobs j ON j.id=a.job_id "
@@ -48,11 +54,14 @@ def main() -> None:
         sys.exit(f"No database at {config.DB_PATH}")
     c = _open(config.DB_PATH)
     try:
-        facts, fields = long_facts(c), misfilled(c)
+        facts, wrong, fields = long_facts(c), misread(c), misfilled(c)
     finally:
         c.close()
     print(f"Saved profile answers longer than {questions.LONG_ANSWER} characters: {len(facts)}")
     for r in facts:
+        print(f"  [{r['key']}] {r['question']}\n      {r['answer'][:200]!r}")
+    print(f"\nSaved facts that came from a different question (now ignored; the Inbox asks again where it can): {len(wrong)}")
+    for r in wrong:
         print(f"  [{r['key']}] {r['question']}\n      {r['answer'][:200]!r}")
     print(f"\nOpen drafts with a profile fact where your own words belong: {len(fields)}")
     for f in fields:

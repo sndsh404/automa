@@ -60,7 +60,8 @@ def startup():
     pipeline.recover_interrupted()
     with db.conn() as c:  # day-one questions so the first applications don't stall
         for key, q, opts in answers.seed_questions():
-            if not c.execute("SELECT 1 FROM answers WHERE key=?", (key,)).fetchone() and \
+            old = c.execute("SELECT question FROM answers WHERE key=?", (key,)).fetchone()
+            if (not old or answers.misread(key, old["question"])) and \
                not c.execute("SELECT 1 FROM inbox WHERE answer_key=? AND resolved=0", (key,)).fetchone():
                 c.execute("INSERT INTO inbox(kind,answer_key,title,body,options,created_at) VALUES(?,?,?,?,?,?)",
                           ("question", key, q, "Asked on most applications. Answer once, reused forever.",
@@ -551,11 +552,11 @@ def resolve_inbox(item_id: int, a: Answer):
 # ---------- application drafts (human in the loop) ----------
 def _app(job_id: str) -> dict:
     with db.conn() as c:
-        r = c.execute("SELECT a.status, a.draft, a.notes, a.resume_path, j.company, j.title, j.url, j.description, j.score, j.swipe "
+        r = c.execute("SELECT a.status, a.draft, a.notes, a.resume_path, j.company, j.title, j.url, j.description, j.score, j.swipe, j.locations "
                       "FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.job_id=?", (job_id,)).fetchone()
     if not r:
         raise HTTPException(404)
-    d = dict(r)
+    d = db.row(r)
     d["draft"] = json.loads(d["draft"] or "{}")
     if not d["draft"].get("resume") and (d["resume_path"] or "").startswith("{"):
         d["draft"]["resume"] = json.loads(d["resume_path"])
@@ -606,7 +607,9 @@ def get_draft(job_id: str):
     # Fields that were blank when the draft was made: fill them from answers you've given since.
     for f in a["draft"].get("fields", []):
         if f["source"] == "blank" and f.get("answer_key") and f["kind"] != "file" and not f.get("essay"):
-            applier.refill(f, a["company"])
+            applier.refill(f, a["company"], a["locations"])
+        elif applier.doubtful(f, a["company"], a["locations"]):  # drafted before questions were read this closely
+            f.update(source="fuzzy", note="Check this one: automa may have misread the question.")
         route = questions.of_field(f)[0]
         if route in questions.YOURS:
             if f["source"] in ("memory", "profile"):  # an older draft put a profile fact here: show it, don't hide it
@@ -675,7 +678,11 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
         for k, v in ap.values.items():
             f = by_key.get(k)
             if f and f.get("answer_key") and v.strip() and f["kind"] != "file" and (v != f.get("value") or f.get("essay")):
-                key = questions.memory_key(questions.of_field(f)[0], f["answer_key"], a["company"],
+                saved_as = f["answer_key"]
+                if answers.is_checked(f["label"]):  # an older draft may hold the wrong key: a corrected "without
+                    # sponsorship?" must not overwrite your saved sponsorship answer
+                    saved_as = answers.resolve(f["label"], f.get("options"), a["company"], locations=a["locations"])["key"]
+                key = questions.memory_key(questions.of_field(f)[0], saved_as, a["company"],
                                            f["label"], v.strip(), f.get("options"))
                 if key:
                     answers.remember(key, f["label"], v.strip(), sensitive=answers.canonical_key(f["label"])[1])
@@ -1063,9 +1070,11 @@ def _drafted_values(job_id: str) -> dict[str, str]:
     if not job_id:
         return {}
     with db.conn() as c:
-        r = c.execute("SELECT draft FROM applications WHERE job_id=?", (job_id,)).fetchone()
+        r = c.execute("SELECT a.draft, j.company, j.locations FROM applications a JOIN jobs j ON j.id=a.job_id "
+                      "WHERE a.job_id=?", (job_id,)).fetchone()
     if not r or not r["draft"]:
         return {}
+    r = db.row(r)
     out = {}
     draft = json.loads(r["draft"])
     edits = draft.get("edits") or {}
@@ -1074,6 +1083,10 @@ def _drafted_values(job_id: str) -> dict[str, str]:
         v = str(mine.get(f["fkey"], f.get("value")) or "").strip()
         if f.get("essay") and confirmed.get(f["fkey"], "").strip() != v:
             continue  # written by the AI and you haven't approved it yet: keep it off the live form
+        # autosave stores untouched fields too: only a changed value, or your approval, makes a doubtful one yours
+        untouched = f["fkey"] not in mine or (mine[f["fkey"]] == f.get("value") and not draft.get("approved"))
+        if untouched and applier.doubtful(f, r["company"], r["locations"]):
+            continue
         if f["fkey"] not in mine and f.get("source") != "essay" and questions.of_field(f)[0] in questions.YOURS:
             continue  # an older draft put a profile fact in an essay question
         k = _label_key(f.get("label", ""))
@@ -1088,8 +1101,9 @@ def autofill_resolve(pf: PageFields):
     """The phone's browser sends the fields it sees; answer each from profile + memory (never guesses)."""
     company = _company(pf)
     with db.conn() as c:  # the posting decides which of your graduation dates goes on the form
-        r = c.execute("SELECT description FROM jobs WHERE id=?", (pf.job_id,)).fetchone() if pf.job_id else None
-    job = {"company": company, "description": r["description"] if r else ""}
+        r = c.execute("SELECT description, locations FROM jobs WHERE id=?", (pf.job_id,)).fetchone() if pf.job_id else None
+    job = {"company": company, "description": r["description"] if r else "",
+           "locations": db.row(r)["locations"] if r else []}
     fields = [f.model_dump() for f in pf.fields]
     keys = {answers.canonical_key(f["label"])[0] for f in fields}
     precise, two_majors = "street" in keys, "major2" in keys
@@ -1126,6 +1140,9 @@ def autofill_resolve(pf: PageFields):
 def autofill_remember(pf: PageFields):
     """Save what you typed on the page, so the next application fills it for you."""
     company = _company(pf)
+    with db.conn() as c:
+        r = c.execute("SELECT locations FROM jobs WHERE id=?", (pf.job_id,)).fetchone() if pf.job_id else None
+    where = db.row(r)["locations"] if r else []
     saved = 0
     for f in pf.fields:
         d = f.model_dump()
@@ -1137,7 +1154,7 @@ def autofill_remember(pf: PageFields):
         route = questions.decide(f.label, d["kind"], f.options)[0]
         key = None
         if route not in questions.YOURS:
-            res = answers.resolve(f.label, f.options, company)
+            res = answers.resolve(f.label, f.options, company, locations=where)
             if res["answer"] and res["answer"].strip() == f.value.strip():
                 continue  # already known
             key = res["key"]
