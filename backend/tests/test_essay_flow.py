@@ -374,3 +374,14 @@ def test_optional_files_and_verified_resume_are_complete():
     assert essay_flow.count_missing({"fields": fields}) == 0
     fields[0]["error"] = "Upload failed"
     assert essay_flow.count_missing({"fields": fields}) == 1
+
+
+def test_repeated_questions_never_share_values():
+    add(field(value="first"), field(fkey="second", value="second"))
+    page = main.PageFields(job_id="t:1", fields=[main.PageField(ref="1", label=Q, tag="textarea")])
+    assert main.autofill_resolve(page)["values"] == {}
+    assert main._drafted_values("t:1") == {}
+    page.fields = [main.PageField(ref=str(i), label="First name" + suffix, value="Sam")
+                   for i, suffix in enumerate(["", " *"])]
+    assert main.autofill_resolve(page)["values"] == {}
+    assert main.autofill_remember(page)["saved"] == 0

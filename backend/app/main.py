@@ -605,7 +605,10 @@ def get_draft(job_id: str):
     resume = a["draft"].get("resume", {})
     essay_flow.settle(a["draft"])
     # Fields that were blank when the draft was made: fill them from answers you've given since.
+    repeated = answers.repeated_labels(a["draft"].get("fields", []))
     for f in a["draft"].get("fields", []):
+        if answers.label_key(f["label"]) in repeated:
+            f["repeated"] = True
         if f["source"] == "blank" and f.get("answer_key") and f["kind"] != "file" and not f.get("essay"):
             applier.refill(f, a["company"], a["locations"])
         elif applier.doubtful(f, a["company"], a["locations"]):  # drafted before questions were read this closely
@@ -689,8 +692,11 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
         raise HTTPException(422, 'Read each essay and tap "Looks good" first: ' + ", ".join(unread[:5])
                             + ". (No such button? Update the app.)")
     if ap.remember:
+        repeated = answers.repeated_labels(list(by_key.values()))
         for k, v in ap.values.items():
             f = by_key.get(k)
+            if f and answers.label_key(f["label"]) in repeated:
+                continue
             if f and f.get("answer_key") and v.strip() and f["kind"] != "file" and (v != f.get("value") or f.get("essay")):
                 saved_as = f["answer_key"]
                 if answers.is_checked(f["label"]):  # an older draft may hold the wrong key: a corrected "without
@@ -1073,11 +1079,7 @@ def _company(pf: PageFields) -> str:
     return pf.company
 
 
-def _label_key(label: str) -> str:
-    return answers.normalize(re.sub(r"[*✱]+\s*$", "", label or "").strip())
-
-
-def _drafted_values(job_id: str) -> dict[str, str]:
+def _drafted_values(job_id: str, ambiguous=None) -> dict[str, str]:
     """This application's draft answers by question, for the in-app browser."""
     if not job_id:
         return {}
@@ -1090,6 +1092,9 @@ def _drafted_values(job_id: str) -> dict[str, str]:
     out = {}
     draft = json.loads(r["draft"])
     edits = draft.get("edits") or {}
+    repeated = answers.repeated_labels(draft.get("fields", []))
+    if ambiguous is not None:
+        ambiguous.update(repeated)
     mine, confirmed = edits.get("values") or {}, edits.get("confirmed") or {}
     for f in draft.get("fields", []):
         v = str(mine.get(f["fkey"], f.get("value")) or "").strip()
@@ -1101,9 +1106,9 @@ def _drafted_values(job_id: str) -> dict[str, str]:
             continue
         if f["fkey"] not in mine and f.get("source") != "essay" and questions.of_field(f)[0] in questions.YOURS:
             continue  # an older draft put a profile fact in an essay question
-        k = _label_key(f.get("label", ""))
+        k = answers.label_key(f.get("label", ""))
         # skip bare labels like "Yes" / "Name": too generic to match a page field by text alone
-        if v and f.get("kind") != "file" and len(k) >= 6 and f["label"] != "(unlabeled)":
+        if k not in repeated and v and f.get("kind") != "file" and len(k) >= 6 and f["label"] != "(unlabeled)":
             out.setdefault(k, v)
     return out
 
@@ -1119,9 +1124,12 @@ def autofill_resolve(pf: PageFields):
     fields = [f.model_dump() for f in pf.fields]
     keys = {answers.canonical_key(f["label"])[0] for f in fields}
     precise, two_majors = "street" in keys, "major2" in keys
-    drafted = _drafted_values(pf.job_id)
+    ambiguous = answers.repeated_labels(fields)
+    drafted = _drafted_values(pf.job_id, ambiguous)
     out, kinds = {}, {}
     for f in fields:
+        if answers.label_key(f["label"]) in ambiguous:
+            continue
         if SECRET.search(f"{f['label']} {f['name']} {f['type']}"):
             continue
         f["kind"] = applier._kind(f)
@@ -1129,7 +1137,7 @@ def autofill_resolve(pf: PageFields):
             continue
         # What you reviewed in the app wins: essays drafted for this application live only in its draft,
         # so memory alone left fields like "What can we look at?" empty in the browser.
-        mine = drafted.get(_label_key(f["label"]))
+        mine = drafted.get(answers.label_key(f["label"]))
         if mine:
             out[f["ref"]] = mine
             continue
@@ -1152,7 +1160,11 @@ def autofill_remember(pf: PageFields):
         r = c.execute("SELECT locations FROM jobs WHERE id=?", (pf.job_id,)).fetchone() if pf.job_id else None
     where = db.row(r)["locations"] if r else []
     saved = 0
+    ambiguous = answers.repeated_labels([f.model_dump() for f in pf.fields])
+    _drafted_values(pf.job_id, ambiguous)
     for f in pf.fields:
+        if answers.label_key(f.label) in ambiguous:
+            continue
         d = f.model_dump()
         if not f.value.strip() or SECRET.search(f"{f.label} {f.name} {f.type}") or not f.label.strip():
             continue

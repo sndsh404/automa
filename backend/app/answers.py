@@ -731,3 +731,14 @@ def explain_question(label: str, help_text: str, company: str, title: str) -> st
         if re.search(pat, low):
             return text.format(company=company or "the company", title=title or "the role")
     return None
+
+
+def label_key(label: str) -> str:
+    return normalize(re.sub(r"[*✱]+\s*$", "", label or "").strip())
+
+
+def repeated_labels(fields):
+    from collections import Counter
+    counts = Counter(label_key(f.get("label", "")) for f in fields)
+    return {k for k, n in counts.items() if n > 1} | {
+        label_key(f["label"]) for f in fields if f.get("repeated")}

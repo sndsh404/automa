@@ -480,6 +480,8 @@ def doubtful(f: dict, company: str, locations=None) -> bool:
 
 def refill(f: dict, company: str, locations=None) -> bool:
     """Fill a blank draft field from answers saved since it was drafted. False: still nothing."""
+    if f.get("repeated"):
+        return False
     route, certain = questions.of_field(f)
     if route in questions.YOURS:
         val = answers.essay_answer(company, f["label"])
@@ -507,7 +509,10 @@ def refresh_open_drafts() -> int:
 
         def fill(draft: dict) -> None:
             nonlocal changed
+            repeated = answers.repeated_labels(draft.get("fields", []))
             for f in draft.get("fields", []):
+                if answers.label_key(f["label"]) in repeated:
+                    continue
                 if f.get("value") or f.get("error") or f["kind"] == "file" or f["label"] == "(unlabeled)" \
                         or essay_flow.is_drafting(f):
                     continue
@@ -578,12 +583,16 @@ def prepare_draft(job: dict, resume: dict) -> str:
         precise = "street" in keys
         two_majors = "major2" in keys  # a second-major field: one major in each
         draft, blocked = [], []
+        repeated = answers.repeated_labels(fields)
         for f in sorted(fields, key=lambda x: x["kind"] == "file"):  # uploads last: some forms re-render
             if f["value"]:
                 continue  # pre-filled by the site
             item = {"fkey": f["fkey"], "label": f["label"] or "(unlabeled)", "kind": f["kind"],
                     "options": f.get("options") or [], "required": bool(f["required"]), "help": f.get("help", ""),
-                    **_propose(f, job, precise, two_majors, allow_ai=True)}
+                    **(dict(repeated=True, value="", source="blank", route="ask_user", confidence=0,
+                            answer_key=None, note="Repeated question. Answer each occurrence separately.")
+                       if f["kind"] != "file" and answers.label_key(f["label"]) in repeated else
+                       _propose(f, job, precise, two_majors, allow_ai=True))}
             if item.get("route") == "essay" or item["kind"] == "textarea":
                 item["limits"] = essay_flow.limits(item["label"], item["help"], f.get("maxlen", 0))
             if item["value"]:
