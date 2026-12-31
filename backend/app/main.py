@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPExcepti
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import answers, applier, config, critic, db, essay_flow, events, essays, github, ideas, llm, mail, matching, network, notify, opportunities, pipeline, profile, questions, recruiter, sources, upcoming
+from . import assistance, answers, applier, config, critic, db, essay_flow, events, essays, github, ideas, llm, mail, matching, network, notify, opportunities, pipeline, profile, questions, recruiter, sources, upcoming
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 # httpx logs every request URL at INFO, and Apify / SerpApi put your API keys in the URL: keep them out of the log
@@ -522,6 +522,15 @@ def inbox():
                          "LEFT JOIN jobs j ON j.id=i.job_id WHERE resolved=0 "
                          f"ORDER BY {RANK_SQL}, i.created_at").fetchall()
     return _with_people([db.row(r) for r in rows])
+
+
+@app.post("/assistance", dependencies=A)
+def report_assistance(report: assistance.Report):
+    try:
+        result = assistance.update(report)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"item": result["item"] if result else None}
 
 
 class Answer(BaseModel):

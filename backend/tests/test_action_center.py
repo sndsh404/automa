@@ -99,3 +99,33 @@ def test_manual_confirmation_only_advances_unconfirmed(isolated):
     main.resolve_inbox(task, main.Answer(action="confirm"))
     with db.conn() as c:
         assert c.execute("SELECT status FROM applications").fetchone()["status"] == "submitted"
+
+
+def report(isolated):
+    from app.assistance import Report
+    with db.conn() as c:
+        c.execute("INSERT INTO jobs(id,source,company,title,url,first_seen) VALUES('x','t','Example','Intern','https://example.org',0)")
+        c.execute("INSERT INTO applications(job_id,status,created_at,updated_at) VALUES('x','manual',1,1)")
+    return Report(job_id="x", step="first", total=2, complete=1,
+                  issues=[dict(kind="documents", label="Transcript")])
+
+
+def test_assistance_reuses_existing_task(isolated):
+    from app import assistance
+    r = report(isolated)
+    item = applier._inbox("manual_step", {"id": "x"}, "Apply", payload={"finish_reason": "login"})
+    assert assistance.update(r)["item"] == assistance.update(r)["item"] == item
+    assert assistance.update(r.model_copy(update=dict(complete=2, issues=[])))["count"] == 0
+    with db.conn() as c:
+        rows = c.execute("SELECT * FROM inbox WHERE resolved=0").fetchall()
+        assert len(rows) == 1 and db.row(rows[0])["payload"]["finish_reason"] == "login"
+        c.execute("UPDATE applications SET status='submitted'")
+    assert assistance.update(r) is None
+
+
+def test_assistance_rejects_answer_data(isolated):
+    from app.assistance import Report
+    data = report(isolated).model_dump()
+    data["issues"][0]["value"] = "private"
+    with pytest.raises(ValueError):
+        Report(**data)

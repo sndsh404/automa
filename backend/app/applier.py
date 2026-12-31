@@ -645,6 +645,10 @@ def announce(job: dict) -> None:
         return  # you already handled it
     task = r["id"] or _inbox("review_draft", job, f'Review draft: {job["company"]}', job["title"])
     d = json.loads(r["draft"] or "{}")
+    from .assistance import draft_checklist
+    with db.conn() as c:
+        c.execute("UPDATE inbox SET payload=json_set(payload, '$.steps', json(?)) WHERE id=? AND resolved=0 "
+                  "AND json_extract(payload, '$.steps') IS NULL", (json.dumps(draft_checklist(d)), task))
     blocked, missing = d.get("blocked", []), d.get("missing", 0)
     essays = [f["essay"]["status"] for f in d.get("fields", []) if f.get("essay")]
     ready, ask = essays.count("ready"), essays.count("needs_details")
