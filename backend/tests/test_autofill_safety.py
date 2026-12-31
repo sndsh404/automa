@@ -386,3 +386,84 @@ def test_delayed_property_reset_without_dom_mutation(page):
     page.evaluate("setTimeout(() => document.querySelector('input').value = '', 5100)")
     page.wait_for_timeout(6500)
     assert page.locator("input").input_value() == "SFBU"
+
+
+@pytest.mark.parametrize("event", ["rebuild", "submit", "reset", "replace", "country"])
+def test_recovery_during_fill(page, event):
+    form(page, SCHOOL.replace("</form>", '<select name="country"><option>US</option><option>CA</option></select></form>'))
+    page.evaluate("""event => {
+        const el = document.querySelector('input'), form = el.form;
+        form.onsubmit = e => e.preventDefault();
+        el.addEventListener('input', () => setTimeout(() => {
+            if (event === 'rebuild') el.outerHTML = '<input id="new" name="school" aria-label="University">';
+            if (event === 'submit') form.dispatchEvent(new Event('submit', {cancelable: true}));
+            if (event === 'reset') { form.reset(); el.value = 'Example'; }
+            if (event === 'replace') el.value = 'Replacement';
+            if (event === 'country') {
+                const country = form.querySelector('select');
+                country.value = 'CA';
+                country.dispatchEvent(new Event('change', {bubbles: true}));
+                country.value = 'US';
+            }
+        }, 10), {once: true});
+    }""", event)
+    fill(page, "Example")
+    if event in ("submit", "reset", "country"):
+        page.locator("input").evaluate("el => el.value = ''")
+    page.wait_for_timeout(1250)
+    expected = {"rebuild": "Example", "replace": "Replacement"}.get(event, "")
+    assert page.locator("input").input_value() == expected
+
+
+def test_recovery_session_and_expiry(page):
+    page.clock.install()
+    form(page, SCHOOL)
+    fill(page, "Example")
+    el = page.locator("input")
+    el.evaluate("e => e.value = ''")
+    fill(page, "Second")
+    el.evaluate("e => e.value = ''")
+    page.clock.run_for(1200)
+    assert el.input_value() == "Second"
+    page.clock.run_for(30000)
+    el.evaluate("e => e.value = ''")
+    page.clock.run_for(1500)
+    assert el.input_value() == ""
+
+
+def test_recovery_budget_and_manual_replacement(page):
+    labels = ["First name", "Last name", "Phone", "School", "College", "University"]
+    form(page, "<form>" + "".join(f'<input name="n{i}" aria-label="{label}">'
+                                  for i, label in enumerate(labels)) + "</form>")
+    fill(page, "Example")
+    first = page.locator("input").first
+    first.fill("My edit")
+    first.blur()
+    total = 0
+    for _ in range(2):
+        page.evaluate("document.querySelectorAll('input').forEach(el => el.value = '')")
+        page.wait_for_timeout(1250)
+        assert first.input_value() == ""
+        total += page.locator("input").evaluate_all("els => els.filter(e => e.value === 'Example').length")
+    assert total == 8
+
+
+@pytest.mark.parametrize("autocomplete", ["email", "section-login one-time-code", "new-password", "cc-number"])
+def test_recovery_rechecks_contact_purpose(page, autocomplete):
+    form(page, '<form><input type="email" name="email" aria-label="Email"></form>')
+    page.evaluate("""() => {
+        window.submits = 0;
+        document.addEventListener('submit', e => { e.preventDefault(); window.submits++; });
+    }""")
+    fill(page, "example@example.invalid")
+    page.evaluate("""purpose => {
+        const input = document.querySelector('input');
+        const copy = input.cloneNode();
+        copy.autocomplete = purpose;
+        copy.value = '';
+        input.replaceWith(copy);
+    }""", autocomplete)
+    page.wait_for_timeout(1300)
+    assert page.locator("input").input_value() == ("example@example.invalid" if autocomplete == "email" else "")
+    assert page.evaluate("window.submits") == 0
+    assert "example@example.invalid" not in str(send(page, "audit"))
