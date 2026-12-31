@@ -99,7 +99,9 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
     for (const f of draft?.fields ?? []) {
       const v = values[f.fkey] ?? '';
       const broken = !!f.error && v === f.value;
-      const empty = f.kind !== 'file' && f.required && (!v.trim() || broken);
+      const empty = f.required && (f.kind === 'file'
+        ? f.source !== 'resume' || f.value !== 'resume' || v !== 'resume' || !!f.error
+        : !v.trim() || broken);
       const unread = needsOk(f) && !!v.trim() && (confirmed[f.fkey] ?? '').trim() !== v.trim();
       if (empty || unread || f.essay?.status === 'drafting') left++;
       if (needsOk(f)) essays.push(f); // one place, so a field doesn't jump away while you type in it
@@ -262,7 +264,7 @@ export default function ReviewScreen({ jobId, onClose, onBrowse }: {
             : groups.filled.map((f) => (
                 <Text key={f.fkey} style={s.summary} numberOfLines={1}>
                   <Text style={{ color: c.dim }}>{f.label.replace(/\*$/, '')}: </Text>
-                  {f.kind === 'file' ? (f.value ? 'resume attached' : 'none') : values[f.fkey]}
+                  {f.kind === 'file' ? (f.value && !f.error ? 'resume attached' : 'none') : values[f.fkey]}
                 </Text>
               ))}
         </Section>}
@@ -336,7 +338,7 @@ function FieldEditor({ f, value, onChange, jobId, essays }: {
       {!!f.note && !changed && <Text style={s.dim}>{f.note}</Text>}
 
       {f.kind === 'file' ? (
-        <Text style={s.dim}>{f.value ? 'Tailored resume will be attached' : 'Optional upload, left empty'}</Text>
+        <Text style={s.dim}>{f.value && !f.error ? 'Resume will be attached' : f.required ? 'Required document missing. Open live form to upload and finish.' : 'Optional upload, left empty'}</Text>
       ) : (f.kind === 'select' || f.kind === 'choice') && f.options.length > 0 ? (
         <View style={s.options}>
           {f.options.map((o) => (

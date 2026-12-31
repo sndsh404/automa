@@ -372,6 +372,8 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
             raise ValueError("Cannot identify one empty resume field. Attach it manually.")
         el.set_input_files(resume_path)
         page.wait_for_timeout(1500)
+        if el.count() != 1 or not el.evaluate("e => !!e.files?.length"):
+            raise ValueError("Could not verify the resume upload. Check it on the live form.")
     elif f["kind"] == "choice":
         group = page.locator(f'[data-automa-opt="{f["ref"]}"]')
         if group.evaluate_all("els => els.some(e => e.checked || e.getAttribute('aria-pressed') === 'true')"):
@@ -614,7 +616,7 @@ def prepare_draft(job: dict, resume: dict) -> str:
     # Things that need you first: required + empty/failed, then essays, then guesses, then the sure ones.
     order = {"blank": 0, "essay": 1, "fuzzy": 2, "file": 3, "memory": 4, "resume": 5}
     draft.sort(key=lambda d: (bool(d["value"]) and not d.get("error") or not d["required"], order.get(d["source"], 6)))
-    missing = sum(1 for d in draft if d["required"] and (not d["value"] or d.get("error")) and d["kind"] != "file")
+    missing = essay_flow.count_missing({"fields": draft})
     payload = {"fields": draft, "resume": resume, "captcha": captcha, "missing": missing, "blocked": blocked, "ai_ban": ban}
     _set_status(job["id"], "needs_review", screenshot=shot, draft=json.dumps(payload), notes="")
     with db.conn() as c:
@@ -656,7 +658,7 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
         for f in sorted(fields, key=lambda x: x["kind"] == "file"):
             v = values.get(f["fkey"], "")
             if not v:
-                if f["required"] and not f["value"] and f["kind"] != "file":
+                if f["required"] and not f["value"]:
                     problems.append(f'{f["label"]}: empty')
                 continue
             try:
@@ -664,6 +666,9 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             except Exception as e:
                 page.keyboard.press("Escape")
                 problems.append(f'{f["label"]}: {e}'[:200])
+        if page.locator('input[type=file]:required:not(:disabled), input[type=file][aria-required=true]:not(:disabled)').evaluate_all(
+                "els => els.some(el => !el.files.length)") is True:
+            problems.append("Required upload is empty. Attach it on the live form.")
         current_keys = {f["fkey"] for f in fields}
         if any(v and key not in current_keys for key, v in values.items()):
             problems.append("An approved field is no longer on this form. Review the application again.")

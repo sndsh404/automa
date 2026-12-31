@@ -262,7 +262,16 @@ def settle(draft: dict) -> None:
 
 
 def count_missing(draft: dict) -> int:
-    return sum(1 for d in draft["fields"] if d["required"] and (not d["value"] or d.get("error")) and d["kind"] != "file")
+    edits = (draft.get("edits") or {}).get("values", {})
+    return sum(1 for field in draft.get("fields", []) if field["required"] and
+               not complete(field, edits.get(field["fkey"], field["value"])))
+
+
+def complete(field: dict, value: str) -> bool:
+    if field["kind"] == "file":
+        return (field.get("source") == "resume" and field.get("value") == value == "resume"
+                and not field.get("error"))
+    return bool(value.strip()) and not (field.get("error") and value == field.get("value"))
 
 
 def _start(job_id: str, fkey: str, only_if_empty: bool, details: str = "") -> bool:

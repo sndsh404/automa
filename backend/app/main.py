@@ -624,7 +624,7 @@ def get_draft(job_id: str):
             f.update(value=a["title"], source="profile")
     return {"job_id": job_id, "status": a["status"], "company": a["company"], "title": a["title"], "url": a["url"],
             "score": a["score"], "swipe": a["swipe"], "notes": a["notes"], "fields": a["draft"].get("fields", []),
-            "captcha": a["draft"].get("captcha", False), "missing": a["draft"].get("missing", 0),
+            "captcha": a["draft"].get("captcha", False), "missing": essay_flow.count_missing(a["draft"]),
             "blocked": a["draft"].get("blocked", []), "ai_ban": a["draft"].get("ai_ban", ""),
             "humanizer": bool(essay_flow.humanizer()), "edits": a["draft"].get("edits") or {"values": {}, "confirmed": {}},
             "resume": {"changes": resume.get("changes", []), "pages": resume.get("pages"),
@@ -668,6 +668,11 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
             if not essay_flow.fits(value, limits) or (limits.get("chars") and
                     len(value.encode("utf-16-le")) // 2 > limits["chars"]):
                 raise HTTPException(422, f'Shorten this answer to fit the form and review again: {field["label"][:80]}')
+    uploads = [f["label"][:80] for f in by_key.values()
+               if f["required"] and f["kind"] == "file" and
+               not essay_flow.complete(f, ap.values.get(f["fkey"], ""))]
+    if uploads:
+        raise HTTPException(422, "Upload required documents on the live form: " + ", ".join(uploads[:5]))
     missing = [f["label"][:80] for f in by_key.values()
                if f["required"] and f["kind"] != "file" and not ap.values.get(f["fkey"], "").strip()]
     broken = [f["label"][:80] for f in by_key.values()  # the site rejected this value and you didn't change it

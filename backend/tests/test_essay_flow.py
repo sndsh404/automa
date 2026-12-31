@@ -356,3 +356,21 @@ def test_optional_essay_with_site_error_is_never_silently_removed():
         approve({Q: TEXT}, {Q: TEXT})
     assert error.value.status_code == 422
     assert "approved" not in stored()
+
+
+@pytest.mark.parametrize("value", ["", "resume", "filename.pdf"])
+def test_required_transcript_cannot_be_approved_with_a_placeholder(value):
+    upload = field(kind="file", source="file", route="fact", value="")
+    add(upload)
+    assert main.get_draft("t:1")["missing"] == 1
+    with pytest.raises(HTTPException) as exc:
+        approve({Q: value}, {})
+    assert exc.value.status_code == 422
+    assert "approved" not in stored()
+
+
+def test_optional_files_and_verified_resume_are_complete():
+    fields = [field(kind="file", source="resume", value="resume"), field(kind="file", source="file", required=False)]
+    assert essay_flow.count_missing({"fields": fields}) == 0
+    fields[0]["error"] = "Upload failed"
+    assert essay_flow.count_missing({"fields": fields}) == 1
