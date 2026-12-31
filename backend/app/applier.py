@@ -94,7 +94,7 @@ FIELDS_JS = """
       seenRadio.add(el.name);
       const group = el.name ? [...document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`)] : [el];
       f.options = group.map(g => { g.setAttribute('data-automa-opt', String(n)); return (document.querySelector(`label[for="${CSS.escape(g.id)}"]`)?.innerText || g.value || '').trim(); });
-      f.value = f.options[group.findIndex(g => g.checked)] || '';
+      f.value = f.options[group.findIndex(g => g.checked || g.matches('[aria-checked=true],[aria-selected=true]'))] || '';
       const fs = el.closest('fieldset');
       if (fs && fs.querySelector('legend')) f.label = fs.querySelector('legend').innerText.trim();
       else if (!f.label || f.options.some(o => o && f.label.startsWith(o))) f.label = groupLabel(group) || f.label;
@@ -108,7 +108,7 @@ FIELDS_JS = """
     const ref = String(++n);
     const btns = [...box.querySelectorAll('button')];
     btns.forEach((b) => b.setAttribute('data-automa-opt', ref));
-    const on = btns.find((b) => b.getAttribute('aria-pressed') === 'true');
+    const on = btns.find(b => b.matches('[aria-pressed=true],[aria-checked=true],[aria-selected=true]'));
     out.push({ ref, tag: 'input', type: 'radio', name: '', id: '', label: (lab ? lab.innerText : '').replace(/\\s+/g, ' ').trim(),
                required: !!(lab && /required/.test(lab.className)), role: '', value: on ? on.innerText.trim() : '',
                options: btns.map((b) => b.innerText.trim()) });
@@ -376,7 +376,8 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
             raise ValueError("Could not verify the resume upload. Check it on the live form.")
     elif f["kind"] == "choice":
         group = page.locator(f'[data-automa-opt="{f["ref"]}"]')
-        if group.evaluate_all("els => els.some(e => e.checked || e.getAttribute('aria-pressed') === 'true')"):
+        if f.get("value") or group.evaluate_all(
+                "els => els.some(e => e.checked || e.defaultChecked || e.matches('[aria-pressed=true],[aria-checked=true],[aria-selected=true]'))"):
             raise ValueError("An answer is already selected. Review it on the site.")
         idx = f["options"].index(value)
         opt = page.locator(f'[data-automa-opt="{f["ref"]}"]').nth(idx)
@@ -386,15 +387,26 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
         else:
             opt.check()
     elif f["tag"] == "select":
-        if f.get("value") or el.input_value():
+        if f.get("value") or el.evaluate(r"""e => [...e.selectedOptions].some(o =>
+                o.value !== '' || (o.text.trim() && !/^(select|choose|please select|--)(?:\s|$|[.:-])/i.test(o.text.trim())))"""):
             raise ValueError("An answer is already selected. Review it on the site.")
         el.select_option(label=value)
     elif f["role"] == "combobox":
-        if el.input_value() or el.evaluate("""e => !!e.closest('[class*="control"]')?.querySelector(
+        if f.get("value") or el.get_attribute("aria-valuetext") or el.input_value() or el.evaluate("""e => !!e.closest('[class*="control"]')?.querySelector(
                 '[class*="singleValue"], [class*="single-value"], [class*="multiValue"]')"""):
             raise ValueError("An answer is already selected. Review it on the site.")
         el.click(timeout=8000)
-        if f.get("options"):
+        if value.strip().lower() in ("yes", "no"):
+            if not f.get("options"):
+                el.fill(value)
+                page.wait_for_timeout(1200)
+            options = _options_locator(page, el)
+            matches = [i for i, text in enumerate(options.all_inner_texts())
+                       if text.strip().lower() == value.strip().lower()]
+            if len(matches) != 1:
+                raise NotInList("Select the exact screening answer manually.")
+            options.nth(matches[0]).click(timeout=5000)
+        elif f.get("options"):
             _click_option(page, el, value)
         else:
             # type-to-search: only click a matching suggestion; never press Enter (it can submit the form).
@@ -429,6 +441,8 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
             return pick
     else:
         expected = _field_text(f, value)
+        if el.input_value():
+            raise ValueError("An answer is already present. Review it on the site.")
         if el.evaluate("(e, text) => e.maxLength >= 0 && text.length > e.maxLength", expected):
             raise ValueError("Answer exceeds the field limit. Shorten it and review again.")
         el.fill(expected)
@@ -660,6 +674,19 @@ def announce(job: dict) -> None:
     notify.send(f'Draft ready: {job["company"]}', f'{job["title"]}: {msg}.', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)})
 
 
+def _selection(page, field):
+    """Snapshot selected options locally so dependent fields cannot silently change them."""
+    ref = field["ref"]
+    if field["kind"] == "choice":
+        return page.locator(f'[data-automa-opt="{ref}"]').evaluate_all("""els => els.flatMap((e,i) =>
+            e.checked || e.matches('[aria-pressed=true],[aria-checked=true],[aria-selected=true]')
+                ? [[i, e.value, e.innerText]] : [])""")
+    if field.get("tag") == "select":
+        return page.locator(f'[data-automa="{ref}"]').evaluate_all("""els => els.flatMap(e =>
+            [...e.selectedOptions].map(o => [o.value, o.text]))""")
+    return None
+
+
 def submit_final(job: dict, values: dict, resume_path: str) -> str:
     """Re-open the form, fill exactly the values you approved, and submit. Runs only after your approval."""
     shot = str(config.SCREENSHOTS / f'{job["id"].replace(":", "_")}.png')
@@ -674,6 +701,8 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
         browser, page, fields = _open_form(pw, job)
         if not values or not any(f["kind"] != "file" for f in fields):
             problems.append("the form didn't load or the draft was empty, nothing was sent")
+        protected = [(f, _selection(page, f)) for f in fields if f.get("value")
+                     and (f["kind"] == "choice" or f.get("tag") == "select")]
         for f in sorted(fields, key=lambda x: x["kind"] == "file"):
             v = values.get(f["fkey"], "")
             if not v:
@@ -683,6 +712,14 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
                 continue
             try:
                 _fill(page, f, v, resume_path)
+                if f["kind"] == "choice" or f.get("tag") == "select":
+                    selection = _selection(page, f)
+                    expected = (len(selection) == 1 and
+                                (selection[0][0] == f["options"].index(v) if f["kind"] == "choice"
+                                 else selection[0][1].strip() == v))
+                    if not expected:
+                        raise ValueError("The site did not retain the approved selection.")
+                    protected.append((f, selection))
             except Exception as e:
                 page.keyboard.press("Escape")
                 flag(f)
@@ -704,6 +741,10 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             return true;
         }"""):
             page.wait_for_timeout(350)
+        for f, before in protected:
+            if not before or _selection(page, f) != before:
+                flag(f, "selection")
+                problems.append(f'{f["label"]}: selection changed. Review it on the site.')
         for f in fields:
             v = values.get(f["fkey"])
             if not v or f["kind"] not in ("textarea", "text") or f.get("role") == "combobox":

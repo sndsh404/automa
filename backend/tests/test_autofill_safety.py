@@ -338,3 +338,77 @@ def test_conditional_field_and_step_identity(page):
 def test_embedded_form_requires_manual_review(page):
     form(page, '<iframe width=400 height=300 src="https://example.org/apply"></iframe>')
     assert send(page, "audit")["issues"][0]["kind"] == "embedded"
+
+
+def test_screening_answers_win_over_conflicting_profile(page):
+    form(page, """<label>Willing to relocate?<select id=move>
+        <option disabled selected value="">No</option><option>Yes</option></select></label>
+        <fieldset><legend>Requires sponsorship?</legend>
+        <input name=s type=radio value=Yes><input name=s type=radio value=No checked></fieldset>
+        <input role=combobox aria-label="Authorization" aria-valuetext="No">
+        <input id=other aria-label="Other field">""")
+    fill(page, "Yes")
+    assert page.locator("#move").evaluate("e=>e.selectedIndex") == 0
+    assert page.locator("input:checked").input_value() == "No"
+    assert page.locator("[role=combobox]").input_value() == ""
+    assert page.input_value("#other") == "Yes"
+
+
+def test_deliberately_cleared_selection_stays_empty_after_remount(page):
+    form(page, """<select id=move aria-label="Relocate?"><option value="">Select</option>
+        <option>No</option><option>Yes</option></select>""")
+    page.focus("#move")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowUp")
+    page.evaluate("document.querySelector('select').outerHTML=document.querySelector('select').outerHTML")
+    fill(page, "Yes")
+    assert page.input_value("#move") == ""
+
+
+@pytest.mark.parametrize("markup", [
+    '<select><option value="">No</option><option>Yes</option></select>',
+    '<input type=radio name=s value=No aria-checked=true><input type=radio name=s value=Yes>',
+])
+def test_backend_respects_live_selection_even_with_stale_scan(page, markup):
+    form(page, markup)
+    field = page.evaluate(applier.FIELDS_JS)[0]
+    field.update(value="", kind=applier._kind(field))
+    with pytest.raises(ValueError, match="already selected"):
+        applier._fill(page, field, "Yes", "")
+
+
+def test_changed_screening_answer_blocks_submission(page, monkeypatch, tmp_path):
+    form(page, """<select aria-label="Requires sponsorship?"><option>No</option><option>Yes</option></select>
+        <input aria-label="Name" oninput="document.querySelector('select').selectedIndex=1">
+        <button type=submit onclick="window.sent=true">Submit</button>""")
+    fields = page.evaluate(applier.FIELDS_JS)
+    for f in fields:
+        f.update(kind=applier._kind(f), fkey=f["label"])
+    monkeypatch.setattr(applier.config, "SCREENSHOTS", tmp_path)
+    monkeypatch.setattr(applier, "sync_playwright", MagicMock())
+    monkeypatch.setattr(applier, "_open_form", lambda *_: (MagicMock(), page, fields))
+    monkeypatch.setattr(applier, "_set_status", MagicMock())
+    monkeypatch.setattr(applier, "_inbox", MagicMock(return_value=1))
+    monkeypatch.setattr(applier.notify, "send", MagicMock())
+    job = {"id": "offline", "company": "Example", "title": "Test"}
+    assert applier.submit_final(job, {"Name": "Sam"}, "") == "needs_review"
+    assert not page.evaluate("window.sent")
+    assert "selection changed" in applier._set_status.call_args.kwargs["notes"]
+
+
+def test_no_inferred_consent_or_ambiguous_yes(page):
+    form(page, """<select><option value="">Select</option><option>Yes, I consent</option></select>
+        <select><option value="">Select</option><option value=a>Yes</option><option value=b>Yes</option></select>
+        <select><option value="">Select</option><option value=x>No</option><option value=x>Yes</option></select>""")
+    assert fill(page, "Yes")["filled"] == 0
+    assert page.locator("select").evaluate_all("els=>els.every(el=>!el.value)")
+
+
+def test_manual_change_by_dependent_field_requires_review(page):
+    form(page, """<select aria-label="Willing to relocate?"><option>Yes</option><option>No</option></select>
+        <input aria-label="Other" oninput="document.querySelector('select').selectedIndex=0">""")
+    page.focus("select")
+    page.keyboard.press("ArrowDown")
+    assert page.input_value("select") == "No"
+    fill(page, "Yes")
+    assert send(page, "audit")["issues"][0]["kind"] == "failed"
