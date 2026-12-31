@@ -662,6 +662,8 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
     for key, field in by_key.items():
         value = ap.values.get(key, "")
         if value and (field.get("essay") or field.get("route") == "essay" or field["kind"] == "textarea"):
+            if field.get("error") and value == field.get("value"):
+                raise HTTPException(422, f'The site rejected this answer. Edit or clear it: {field["label"][:80]}')
             limits = essay_flow.limits_of(field)
             if not essay_flow.fits(value, limits) or (limits.get("chars") and
                     len(value.encode("utf-16-le")) // 2 > limits["chars"]):

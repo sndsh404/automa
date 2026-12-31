@@ -152,3 +152,98 @@ def test_backend_upload_rechecks_label_after_rerender(page):
     with pytest.raises(ValueError, match="resume field"):
         applier._fill(page, field, "resume", "should-never-open.pdf")
     assert page.locator("input").evaluate("el => !el.files.length")
+
+
+@pytest.mark.parametrize("label", ["Diploma", "Upload ID", "Proof of enrollment", "Do not upload a resume"])
+def test_visible_document_label_beats_misleading_id(page, label):
+    form(page, f'<label for="resume">{label}</label><input id="resume" type="file">')
+    page.evaluate(applier.FIELDS_JS)
+    assert page.evaluate(applier.RESUME_REF_JS) is None
+    result = send(page, "attach", b64="YWJj", name="Resume.pdf")
+    assert not result["ok"]
+
+
+def test_manual_combobox_edit_during_fill(page):
+    form(page, '<input role="combobox" aria-label="Degree">')
+    fields = send(page, "scan")["fields"]
+    page.evaluate("""ref => {window.result = new Promise(resolve =>
+        window.receive({cmd:'fill', values:{[ref]:'MBA'}, kinds:{[ref]:'degree'}}, null, resolve))}""",
+                  fields[0]["ref"])
+    page.locator("input").fill("My own choice")
+    page.evaluate("window.result")
+    assert page.locator("input").input_value() == "My own choice"
+
+
+def test_form_trims_after_next_field_in_extension(page):
+    form(page, """<textarea id=story></textarea>
+        <input oninput="document.querySelector('textarea').value='cut'">""")
+    result = fill(page, "approved response")
+    assert result["filled"] == 1
+    assert result["blank"] == 1
+    assert page.locator("textarea").input_value() == ""
+
+
+def test_empty_work_history_still_fills(page):
+    form(page, """<section><input data-automation-id="jobTitle">
+        <input data-automation-id="company"></section>""")
+    send(page, "workday", history={"experience": [{"title": "Engineer", "company": "Example"}]})
+    assert page.locator("input").evaluate_all("els=>els.map(e=>e.value)") == ["Engineer", "Example"]
+
+
+def test_workday_preserves_history_in_a_partly_filled_row(page):
+    form(page, """<section><input data-automation-id="jobTitle">
+        <input data-automation-id="company" value="My employer"></section>""")
+    send(page, "workday", history={"experience": [{"title": "Engineer", "company": "Example"}]})
+    assert page.locator("input").evaluate_all("els=>els.map(e=>e.value)") == ["", "My employer"]
+
+
+def test_unambiguous_backend_resume_upload(page, tmp_path):
+    form(page, '<input type=file name=coverLetter><input type=file name=resume>')
+    field = page.evaluate(applier.FIELDS_JS)[1]
+    field.update(kind="file", resume_target=True)
+    path = tmp_path / "Example.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    applier._fill(page, field, "resume", str(path))
+    assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.files[0]?.name || '')") == ["", "Example.pdf"]
+
+@pytest.mark.parametrize("command", ["fill", "setEssay"])
+def test_delayed_essay_trim(page, command):
+    form(page, """<textarea data-automa-essay="q"
+        oninput="setTimeout(() => this.value=this.value.slice(0,3), 10)"></textarea>""")
+    if command == "fill":
+        assert fill(page, "My approved answer")["filled"] == 0
+    else:
+        assert not send(page, command, id="q", text="My approved answer")["ok"]
+    assert page.locator("textarea").input_value() == ""
+
+
+def test_user_edit_during_delayed_check_is_preserved(page):
+    form(page, '<textarea data-automa-essay="q"></textarea>')
+    page.evaluate("""() => {window.result = new Promise(resolve =>
+        window.receive({cmd:'setEssay', id:'q', text:'My draft'}, null, resolve))}""")
+    page.locator("textarea").fill("My own edit")
+    page.evaluate("window.result")
+    assert page.locator("textarea").input_value() == "My own edit"
+
+
+@pytest.mark.parametrize("trim", ["", "immediate", "delayed"])
+def test_final_field_blur_before_offline_submit(page, monkeypatch, tmp_path, trim):
+    # This button records a local variable only. No form action or network request.
+    onblur = "this.value = this.value.slice(0, 4)" if trim else ""
+    if trim == "delayed":
+        onblur = f"setTimeout(() => {onblur}, 10)"
+    form(page, f"""<textarea aria-label="Why this role?" onblur="{onblur}"></textarea>
+         <button type=submit onclick="window.recorded=document.querySelector('textarea').value;
+          this.textContent='Application received'">Submit</button>""")
+    field = page.evaluate(applier.FIELDS_JS)[0]
+    field.update(kind="textarea", fkey="story")
+    monkeypatch.setattr(applier.config, "SCREENSHOTS", tmp_path)
+    monkeypatch.setattr(applier, "sync_playwright", MagicMock())
+    monkeypatch.setattr(applier, "_open_form", lambda *_: (MagicMock(), page, [field]))
+    monkeypatch.setattr(applier, "_set_status", MagicMock())
+    monkeypatch.setattr(applier, "_inbox", MagicMock(return_value=1))
+    monkeypatch.setattr(applier.notify, "send", MagicMock())
+    job = {"id": "offline", "company": "Example", "title": "Test"}
+    result = applier.submit_final(job, {"story": "Fully approved text"}, "")
+    assert page.evaluate("window.recorded") == (None if trim else "Fully approved text")
+    assert result == ("needs_review" if trim else "submitted")

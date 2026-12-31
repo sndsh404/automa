@@ -146,7 +146,11 @@
     const control = el.closest('[class*="control"]') || el;
     const search = async (t) => {
       if (el.getAttribute('aria-expanded') !== 'true') { tap(control); await sleep(300); }
-      typeText(el, t); await sleep(1200); return listOf(el);
+      if (!el.isConnected || edited.has(el) || chosen(el)) throw new Error('Selection changed');
+      typeText(el, t);
+      await sleep(1200);
+      if (!el.isConnected || edited.has(el) || chosen(el)) throw new Error('Selection changed');
+      return listOf(el);
     };
     let opts = await search(v);
     let o = matchOpt(opts, v) || opts.find((x) => /^\s*(create|add|use|enter|select)\b/i.test(x.innerText)
@@ -204,6 +208,7 @@
   const byLevel = (kind, v) => kind === 'degree' && DEGREE.find(([, rx]) => rx.test(v));
   const pickList = async (b, v, kind) => {
     const opts = await openList(b);
+    if (!b.isConnected || edited.has(b) || wdValue(b)) return false;
     const lv = byLevel(kind, v);
     const o = matchOpt(opts, v) || (lv && opts.find((x) => lv[1].test(first(x))));
     if (!o) return false;
@@ -213,8 +218,10 @@
   const pickPrompt = async (inp, v, kind) => {
     const tries = [v, ...v.split(/\s*(?:\+|\/|&|,|\band\b)\s*/).filter((p) => p.trim() && p !== v)];
     for (const t of tries) {
+      if (!inp.isConnected || edited.has(inp) || promptChosen(inp)) return false;
       inp.focus(); tap(inp); typeText(inp, t); key(inp, 'Enter', 13);
       await sleep(1500);
+      if (!inp.isConnected || edited.has(inp) || promptChosen(inp)) return false;
       const opts = popupOptions().filter((o) => !/^no (items|results|matches)/i.test(optText(o)));
       const lv = byLevel(kind, t);
       let o = matchOpt(opts, t) || (lv && opts.find((x) => lv[1].test(first(x))));
@@ -227,7 +234,7 @@
 
   const fill = async (values, kinds) => {
     let filled = 0, blank = 0;
-    const later = [];
+    const later = [], written = [];
     const history = isWD ? workPanels() : [];
     for (const f of scan()) {
       const el = document.querySelector('[data-automa="' + f.ref + '"]');
@@ -252,6 +259,7 @@
           setValue(el, o.value);
         } else if (!el.value) {
           if (!writeAnswer(el, v)) throw new Error('Answer needs review');
+          written.push([el, el.value]);
         } else continue; // never overwrite what's already there
         filled++; mark(el, '#3DDC97');
       } catch (e) { blank++; mark(el, '#F5B342'); }
@@ -264,8 +272,20 @@
       try {
         ok = !!v && await (f.wd === 'list' ? pickList(el, v, kind) : f.wd === 'prompt' ? pickPrompt(el, v, kind) : choose(el, v, kind));
       } catch (e) { ok = false; }
+      if (edited.has(el)) continue;
       if (f.wd) await closePopup(el); else document.body.click(); // close the list before the next one
       if (ok) { filled++; mark(el, '#3DDC97'); } else { blank++; mark(el, '#F5B342'); }
+    }
+    // Dependent fields can rewrite earlier answers after the original input event.
+    if (written.length) await sleep(100);
+    for (const [el, expected] of written) {
+      if (edited.has(el)) { filled--; continue; }
+      if (el.isConnected && el.value === expected) continue;
+      filled--; blank++;
+      if (el.isConnected) {
+        setValue(el, ''); // only fields that were originally empty are in this list
+        mark(el, '#F5B342');
+      }
     }
     return { filled, blank };
   };
@@ -274,11 +294,18 @@
     return [...document.querySelectorAll('input[type=file]')].filter(i => {
       // Do not infer a document type from a nearby field's label or the order of uploads.
       const linked = (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent);
-      const id = [...i.labels].map(l => l.textContent).concat(linked, i.getAttribute('aria-label'), i.name, i.id,
-        i.getAttribute('data-automation-id')).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
-      return /\b(resume|cv|curriculum vitae)\b/i.test(id) &&
-        !/cover\s*letter|transcript|portfolio|additional|other\s*doc|supporting|reference|certificate|writing\s*sample/i.test(id);
+      const normalize = value => (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ').trim();
+      const labels = [...i.labels].map(l => l.textContent).concat(linked, i.getAttribute('aria-label'))
+        .map(normalize).filter(Boolean);
+      const ids = [i.name, i.id, i.getAttribute('data-automation-id')].map(normalize);
+      const resume = /\b(resume|cv|curriculum vitae)\b/i;
+      const conflict = /cover\s*letter|transcript|portfolio|additional|other\s*doc|supporting|reference|certificate|writing\s*sample|diploma|proof of|passport|do not|don't|not a resume|instead of/i;
+      // A machine identifier must never override a conflicting visible or accessible label.
+      if ([...labels, ...ids].some(x => conflict.test(x))) return false;
+      return labels.length ? labels.some(x => resume.test(x)) &&
+        labels.every(x => resume.test(x) || /^(upload|attach|choose file|browse|required)[ *:]*$/i.test(x))
+        : ids.some(x => resume.test(x));
     });
   };
   const attach = (b64, name) => {
@@ -490,6 +517,7 @@
         for (const p of fieldsIn(r, /^(comprehension|overall|reading|speaking|writing|proficiency|level)/i)) {
           if (p.tagName !== 'BUTTON' || edited.has(p) || wdValue(p)) continue;
           const o = bestLevel(await openList(p), L.level);
+          if (edited.has(p) || wdValue(p)) continue;
           if (o) { tap(o); await sleep(400); }
           await closePopup(p);
           (o ? report.done : report.miss).push(`${L.language} ${wdQuestion(p).toLowerCase()}`);
@@ -535,9 +563,17 @@
     setValue(el, before);
     return false;
   };
-  const putEssay = (el, text) => {
+  const putEssay = async (el, text) => {
+    const before = el?.value;
     if (!el || !el.isConnected || !text || el.disabled || el.readOnly || !writeAnswer(el, text)) {
       if (el) mark(el, '#F5B342');
+      return false;
+    }
+    const expected = el.value;
+    await sleep(100);
+    if (!el.isConnected || el.value !== expected) {
+      if (el.isConnected && !edited.has(el)) setValue(el, before);
+      mark(el, '#F5B342');
       return false;
     }
     mark(el, '#3DDC97');
@@ -564,7 +600,7 @@
         ]).catch((er) => ({ error: /context invalidated/i.test(er.message) ? 'Automa was reloaded: refresh this page' : er.message }));
         b.disabled = false;
         if (!r || r.error || !r.draft) { b.textContent = '⚠ ' + ((r && r.error) || 'No draft') + ' · try again'; return; }
-        b.textContent = el.value === before && putEssay(el, r.draft) ? BTN : 'Check field changes or shorten the draft. Try again.';
+        b.textContent = el.value === before && await putEssay(el, r.draft) ? BTN : 'Check field changes or shorten the draft. Try again.';
       });
       el.insertAdjacentElement('afterend', b);
     }
@@ -593,7 +629,12 @@
     }
     else if (m.cmd === 'essayButtons') reply({ n: essayButtons() });
     else if (m.cmd === 'essayList') reply({ items: essayList(), page: job() });
-    else if (m.cmd === 'setEssay') { const el = document.querySelector(`textarea[data-automa-essay="${m.id}"]`); reply({ ok: !!el && !edited.has(el) && !el.value && putEssay(el, m.text) }); }
+    else if (m.cmd === 'setEssay') {
+      const el = document.querySelector(`textarea[data-automa-essay="${m.id}"]`);
+      if (!el || edited.has(el) || el.value) return reply({ ok: false });
+      putEssay(el, m.text).then(ok => reply({ ok }), () => reply({ ok: false }));
+      return true;
+    }
     else if (m.cmd === 'hasWorkday') reply({ ok: workPanels().length > 0 || !!addWorkButton() || !!sectionOf(/^(work experience|education|languages?|websites?)$/i) });
     else if (m.cmd === 'workday') { workday(m.history).then(reply, (e) => reply({ done: [], miss: ['error: ' + e.message] })); return true; }
   });

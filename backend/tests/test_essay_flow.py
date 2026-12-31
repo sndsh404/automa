@@ -348,3 +348,11 @@ def test_concurrent_writes_do_not_lose_each_other():
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert stored()["n"] == 80
+
+
+def test_optional_essay_with_site_error_is_never_silently_removed():
+    add(field(required=False, value=TEXT, error="site changed answer", essay={"status": "ready", "draft": TEXT}))
+    with pytest.raises(HTTPException) as error:
+        approve({Q: TEXT}, {Q: TEXT})
+    assert error.value.status_code == 422
+    assert "approved" not in stored()

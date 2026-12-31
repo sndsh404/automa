@@ -270,11 +270,18 @@ RESUME_REF_JS = r"""
     const candidates = [...document.querySelectorAll('input[type=file]')].filter(i => {
       // Do not infer a document type from a nearby field's label or the order of uploads.
       const linked = (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent);
-      const id = [...i.labels].map(l => l.textContent).concat(linked, i.getAttribute('aria-label'), i.name, i.id,
-        i.getAttribute('data-automation-id')).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
-      return /\b(resume|cv|curriculum vitae)\b/i.test(id) &&
-        !/cover\s*letter|transcript|portfolio|additional|other\s*doc|supporting|reference|certificate|writing\s*sample/i.test(id);
+      const normalize = value => (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ').trim();
+      const labels = [...i.labels].map(l => l.textContent).concat(linked, i.getAttribute('aria-label'))
+        .map(normalize).filter(Boolean);
+      const ids = [i.name, i.id, i.getAttribute('data-automation-id')].map(normalize);
+      const resume = /\b(resume|cv|curriculum vitae)\b/i;
+      const conflict = /cover\s*letter|transcript|portfolio|additional|other\s*doc|supporting|reference|certificate|writing\s*sample|diploma|proof of|passport|do not|don't|not a resume|instead of/i;
+      // A machine identifier must never override a conflicting visible or accessible label.
+      if ([...labels, ...ids].some(x => conflict.test(x))) return false;
+      return labels.length ? labels.some(x => resume.test(x)) &&
+        labels.every(x => resume.test(x) || /^(upload|attach|choose file|browse|required)[ *:]*$/i.test(x))
+        : ids.some(x => resume.test(x));
     });
     const input = candidates[0];
     if (candidates.length !== 1 || input.matches(':disabled') || input.files.length ||
@@ -660,7 +667,15 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
         current_keys = {f["fkey"] for f in fields}
         if any(v and key not in current_keys for key, v in values.items()):
             problems.append("An approved field is no longer on this form. Review the application again.")
-        # Later fills and file uploads can trigger a re-render that trims an earlier answer.
+        # Trigger the last field's blur/change handlers before checking, not during the submit click.
+        # Give debounced input handlers a chance to finish, then check every approved text field.
+        if page.evaluate("""() => {
+            const el = document.activeElement;
+            if (!el || !el.matches('input, textarea, [contenteditable=true]')) return false;
+            el.blur();
+            return true;
+        }"""):
+            page.wait_for_timeout(350)
         for f in fields:
             v = values.get(f["fkey"])
             if not v or f["kind"] not in ("textarea", "text") or f.get("role") == "combobox":
