@@ -42,15 +42,47 @@
     return '';
   };
   // A user can also deliberately clear a selection or uncheck the last option.
+  // Manual choices win, including a deliberate clear. Keep only field identifiers
+  // for this document so a React replacement cannot silently unlock the question.
   const edited = new WeakSet();
+  const locks = new Set();
+  const manualChoices = new WeakMap();
+  const choiceState = el => el.tagName === 'SELECT' ?
+    JSON.stringify([...el.selectedOptions].map(o => [o.value, o.text])) : el.checked;
+  const choiceKey = el => {
+    const group = el.matches('input[type=radio],input[type=checkbox]');
+    const name = (group && el.name) || el.id || el.name || (group ?
+      el.closest('fieldset')?.querySelector('legend')?.innerText : labelFor(el));
+    return name && JSON.stringify([location.pathname, el.form?.id, el.type || el.tagName, name]);
+  };
+  const lock = el => {
+    const key = choiceKey(el);
+    if (key) locks.add(key);
+  };
+  const locked = el => edited.has(el) || locks.has(choiceKey(el));
+  const isChosen = o => o.checked || o.matches('[aria-pressed=true],[aria-checked=true],[aria-selected=true]');
+
   for (const type of ['input', 'change', 'click']) document.addEventListener(type, e => {
     if (e.isTrusted && e.target instanceof Element) {
       const field = type === 'click' ? e.target.closest('button') : e.target;
-      if (field) edited.add(field);
+      if (field) {
+        edited.add(field);
+        if (field.matches('select, input[type=radio], input[type=checkbox]')) {
+          if (field.type === 'radio' && field.name) {
+            for (const other of document.querySelectorAll('input[type=radio]')) {
+              if (other.name === field.name && other.form === field.form) manualChoices.delete(other);
+            }
+          }
+          manualChoices.set(field, choiceState(field));
+        }
+        if (field.matches('select, input[type=checkbox], input[type=radio], [role=combobox], button[aria-haspopup]')) lock(field);
+        const box = field.closest('.ashby-application-form-input-yesno');
+        if (box) lock(box);
+      }
     }
   }, true);
-  const selected = el => [...el.selectedOptions].some(o => !o.disabled && (
-    o.value !== '' || (o.text.trim() && !/^(select|choose|please select|--)/i.test(o.text.trim()))));
+  const selected = el => [...el.selectedOptions].some(o =>
+    o.value !== '' || (o.text.trim() && !/^(select|choose|please select|--)(?:\s|$|[.:-])/i.test(o.text.trim())));
   let n = 0;
   const optLabel =(g) => txt((g.id && (document.querySelector('label[for="' + CSS.escape(g.id) + '"]') || {}).innerText) || (g.closest('label') || {}).innerText || g.value);
 
@@ -67,6 +99,7 @@
         label: txt(labelFor(el)), role: el.getAttribute('role') || '', value: el.value || '', options: [] };
       if (el.tagName === 'SELECT') {
         f.options = [...el.options].map((o) => txt(o.text)).filter((t) => t && !/^select/i.test(t));
+        if (selected(el)) lock(el);
         f.value = selected(el) ? txt(el.options[el.selectedIndex].text) : '';
       }
       if (el.getAttribute('data-automation-id') === 'searchBox') { // Workday type-to-search list (school, country code, source)
@@ -78,7 +111,8 @@
         const group = el.name ? [...document.querySelectorAll('input[name="' + CSS.escape(el.name) + '"]')] : [el];
         group.forEach((g) => g.setAttribute('data-automa-opt', ref));
         f.options = group.map(optLabel);
-        const on = group.find((g) => g.checked);
+        const on = group.find(isChosen);
+        if (on) lock(el);
         f.value = on ? optLabel(on) : '';
         const fs = el.closest('fieldset'); const lg = fs && fs.querySelector('legend');
         if (lg) f.label = txt(lg.innerText);
@@ -91,7 +125,8 @@
       const btns = [...box.querySelectorAll('button')];
       if (!box.dataset.automa) box.dataset.automa = String(++n);
       btns.forEach((b) => b.setAttribute('data-automa-opt', box.dataset.automa));
-      const on = btns.find((b) => b.getAttribute('aria-pressed') === 'true');
+      const on = btns.find(isChosen);
+      if (on) lock(box);
       out.push({ ref: box.dataset.automa, tag: 'input', type: 'radio', name: '', id: '', role: '',
         label: txt(entry && entry.querySelector('label') ? entry.querySelector('label').innerText : ''),
         value: on ? txt(on.innerText) : '', options: btns.map((b) => txt(b.innerText)) });
@@ -120,6 +155,10 @@
   // never a longer option that merely contains it ("No" inside "None").
   const matchOpt = (opts, v) => {
     const w = txt(v).toLowerCase();
+    if (/^(yes|no)$/.test(w)) {
+      const exact = opts.filter(o => txt(o.innerText || o.text).toLowerCase() === w);
+      return exact.length === 1 ? exact[0] : undefined;
+    }
     const exact = opts.find((o) => first(o) === w);
     if (exact) return exact;
     const starts = opts.filter((o) => first(o).startsWith(w) && !/[a-z0-9]/i.test(first(o).charAt(w.length)));
@@ -138,7 +177,9 @@
   const chosen = (el) => {
     const box = el.closest('[class*="control"]');
     const sv = box && box.querySelector('[class*="singleValue"], [class*="single-value"], [class*="multiValue"], [class*="multi-value"]');
-    return sv ? txt(sv.innerText) : '';
+    const list = document.getElementById(el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '');
+    const active = list?.querySelector('[role=option][aria-selected=true]');
+    return txt(sv?.innerText || el.getAttribute('aria-valuetext') || active?.textContent);
   };
   const tap = (node) => { // a scripted focus() doesn't open react-select; a full tap sequence does
     for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
@@ -159,12 +200,14 @@
     let opts = await search(v);
     let o = matchOpt(opts, v) || opts.find((x) => /^\s*(create|add|use|enter|select)\b/i.test(x.innerText)
       && x.innerText.toLowerCase().includes(txt(v).toLowerCase()));
-    const yes = /^\s*yes\s*$/i.test(v);
+    // A binary answer never authorizes a different answer or consent statement.
+    const binary = /^(yes|no)$/i.test(txt(v));
+    if (binary) o = matchOpt(opts, v);
+    if (!o && binary) { typeText(el, ''); return false; }
     const level = kind === 'degree' && DEGREE.find(([, rx]) => rx.test(v));
-    if (!o && (yes || level)) {
+    if (!o && level) {
       opts = await search('');
-      o = yes ? opts.find((x) => /^\s*(yes|i (agree|acknowledge|understand|certify|consent|confirm|accept))\b/i.test(first(x)))
-        : opts.find((x) => level[1].test(first(x)));
+      o = opts.find((x) => level[1].test(first(x)));
     }
     const parts = v.split(/\s*(?:\+|\/|&|\band\b)\s*/).filter((p) => p.trim());
     if (!o && parts.length > 1) { opts = await search(parts[0]); o = matchOpt(opts, parts[0]); }
@@ -229,7 +272,7 @@
       const opts = popupOptions().filter((o) => !/^no (items|results|matches)/i.test(optText(o)));
       const lv = byLevel(kind, t);
       let o = matchOpt(opts, t) || (lv && opts.find((x) => lv[1].test(first(x))));
-      if (!o && opts.length === 1 && first(opts[0]).includes(txt(t).toLowerCase())) o = opts[0];
+      if (!o && !/^(yes|no)$/i.test(txt(t)) && opts.length === 1 && first(opts[0]).includes(txt(t).toLowerCase())) o = opts[0];
       if (o) { tap(o.querySelector('input[type=radio], input[type=checkbox]') || o); await sleep(700); if (promptChosen(inp)) return true; }
     }
     typeText(inp, '');
@@ -363,14 +406,13 @@
       if (!el || f.type === 'file' || !el.isConnected || el.disabled || el.readOnly || edited.has(el)) continue;
       // The generic pass must never mix profile answers into Workday employment rows.
       if ((languages && languages.contains(el)) || history.some(p => p.contains(el))) continue;
-      if (el.tagName === 'SELECT' && selected(el)) continue;
+      if (locked(el) || f.value || (el.tagName === 'SELECT' && selected(el))) continue;
       if ((isCombo(el, f) && el.tagName === 'INPUT') || f.wd) { later.push([f, el, v]); continue; } // one list open at a time
       if (!txt(v)) { if (!f.value) { blank++; mark(el, '#F5B342'); } continue; }
       try {
         if (f.type === 'radio' || f.type === 'checkbox') {
           const opts = [...document.querySelectorAll('[data-automa-opt="' + f.ref + '"]')];
-          if (opts.some(o => edited.has(o) || o.checked || o.defaultChecked || o.getAttribute('aria-pressed') === 'true' ||
-              o.getAttribute('aria-checked') === 'true' || o.disabled)) continue;
+          if (opts.some(o => locked(o) || isChosen(o) || o.defaultChecked || o.disabled)) continue;
           const i = f.options.findIndex((o) => o.toLowerCase() === v.toLowerCase());
           if (i < 0) throw new Error('no option');
           if (!opts[i].checked && opts[i].getAttribute('aria-pressed') !== 'true') opts[i].click();
@@ -380,7 +422,7 @@
         } else if (el.tagName === 'SELECT') {
           const o = matchOpt([...el.options], v);
           if (!o) throw new Error('no option');
-          if (!o.value || o.disabled) throw new Error('Empty option');
+          if (!o.value || o.disabled || [...el.options].filter(x => x.value === o.value).length !== 1) throw new Error('Empty option');
           setValue(el, o.value);
           selections.push([el, () => o.selected && el.value === o.value]);
         } else if (!el.value) {
@@ -394,7 +436,7 @@
     if (generation === fillGeneration) watchAnswers(written, step, url);
     for (const [f, el, v] of later) {
       if (generation !== fillGeneration) break;
-      if (!el.isConnected || edited.has(el) || (el.tagName === 'INPUT' && el.value)) continue;
+      if (!el.isConnected || locked(el) || (el.tagName === 'INPUT' && el.value)) continue;
       if (f.wd === 'list' ? wdValue(el) : f.wd === 'prompt' ? promptChosen(el) : chosen(el)) continue; // never overwrite
       let ok = false;
       const kind = (kinds || {})[f.ref];
@@ -792,16 +834,19 @@
         group.some(g => g.required && !g.disabled);
       const choice = f.tag === 'select' || f.role === 'combobox' || group.length;
       const picked = f.role === 'combobox' && chosen(el);
-      const invalid = el.getAttribute('aria-invalid') === 'true' || (!picked && el.validity?.valid === false) ||
+      const changed = [el, ...group].some(control => manualChoices.has(control) &&
+        manualChoices.get(control) !== choiceState(control));
+      const invalid = changed || el.getAttribute('aria-invalid') === 'true' || (!picked && el.validity?.valid === false) ||
         group.some(g => g.validity?.valueMissing);
       const present = picked || (f.type === 'file' ? !!el.files?.length : group.length ?
-        group.some(g => g.checked || g.getAttribute('aria-pressed') === 'true') :
+        group.some(isChosen) :
         !!txt(f.value) && !(choice && /^(select( one| an option)?|choose( one)?|--|please select)[. …]*$/i.test(txt(f.value))));
-      const sensitive = /sponsor|work authori[sz]|authorized to work|citizenship/i.test(f.label);
+      const sensitive = /sponsor|work authori[sz]|authori[sz]ed to work|citizenship|relocat|eligib.*work/i.test(f.label);
+      const manual = edited.has(el) || group.some(g => edited.has(g));
       if (!required && !invalid && !present && !attempted.has(el) && !sensitive) continue;
       total++;
-      if (present && !invalid && (!sensitive || edited.has(el))) { complete++; continue; }
-      add(el, f.type === 'file' ? 'documents' : sensitive ? 'consent' :
+      if (present && !invalid && (!sensitive || manual)) { complete++; continue; }
+      add(el, changed ? 'failed' : f.type === 'file' ? 'documents' : sensitive ? 'consent' :
         attempted.has(el) || (invalid && present) ? 'failed' : choice ? 'selection' : 'missing', f.label);
     }
     for (const [selector, kind, label] of [
