@@ -247,3 +247,19 @@ def test_final_field_blur_before_offline_submit(page, monkeypatch, tmp_path, tri
     result = applier.submit_final(job, {"story": "Fully approved text"}, "")
     assert page.evaluate("window.recorded") == (None if trim else "Fully approved text")
     assert result == ("needs_review" if trim else "submitted")
+
+
+@pytest.mark.parametrize("markup", [
+    '<select onchange="this.selectedIndex=0"><option value="">Select</option><option>Yes</option></select>',
+    '<input type=checkbox value=Yes onclick="return false">',
+    '<div class=ashby-application-form-input-yesno><button aria-pressed=false>Yes</button></div>',
+    '<input type=number>',
+])
+def test_empty_widgets_never_count_as_filled(page, markup):
+    form(page, markup)
+    assert fill(page, "Yes") == {"filled": 0, "blank": 1}
+
+
+def test_positive_native_choices_are_counted(page):
+    form(page, '<input type=checkbox value=Yes><select><option value="">Select</option><option>Yes</option></select>')
+    assert fill(page, "Yes") == {"filled": 2, "blank": 0}

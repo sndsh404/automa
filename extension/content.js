@@ -234,7 +234,7 @@
 
   const fill = async (values, kinds) => {
     let filled = 0, blank = 0;
-    const later = [], written = [];
+    const later = [], written = [], selections = [];
     const history = isWD ? workPanels() : [];
     for (const f of scan()) {
       const el = document.querySelector('[data-automa="' + f.ref + '"]');
@@ -244,7 +244,7 @@
       if (history.some(p => p.contains(el))) continue;
       if (el.tagName === 'SELECT' && selected(el)) continue;
       if ((isCombo(el, f) && el.tagName === 'INPUT') || f.wd) { later.push([f, el, v]); continue; } // one list open at a time
-      if (!v) { if (!f.value) { blank++; mark(el, '#F5B342'); } continue; }
+      if (!txt(v)) { if (!f.value) { blank++; mark(el, '#F5B342'); } continue; }
       try {
         if (f.type === 'radio' || f.type === 'checkbox') {
           const opts = [...document.querySelectorAll('[data-automa-opt="' + f.ref + '"]')];
@@ -253,10 +253,15 @@
           const i = f.options.findIndex((o) => o.toLowerCase() === v.toLowerCase());
           if (i < 0) throw new Error('no option');
           if (!opts[i].checked && opts[i].getAttribute('aria-pressed') !== 'true') opts[i].click();
+          const opt = opts[i];
+          selections.push([el, () => opt.isConnected && (opt.checked || opt.getAttribute('aria-pressed') === 'true' ||
+            opt.getAttribute('aria-checked') === 'true')]);
         } else if (el.tagName === 'SELECT') {
           const o = matchOpt([...el.options], v);
           if (!o) throw new Error('no option');
+          if (!o.value || o.disabled) throw new Error('Empty option');
           setValue(el, o.value);
+          selections.push([el, () => o.selected && el.value === o.value]);
         } else if (!el.value) {
           if (!writeAnswer(el, v)) throw new Error('Answer needs review');
           written.push([el, el.value]);
@@ -274,10 +279,20 @@
       } catch (e) { ok = false; }
       if (edited.has(el)) continue;
       if (f.wd) await closePopup(el); else document.body.click(); // close the list before the next one
-      if (ok) { filled++; mark(el, '#3DDC97'); } else { blank++; mark(el, '#F5B342'); }
+      if (ok) {
+        const retained = () => !!(f.wd === 'list' ? wdValue(el) : f.wd === 'prompt' ? promptChosen(el) :
+          chosen(el) || (el.getAttribute('aria-expanded') !== 'true' && txt(el.value)));
+        selections.push([el, retained]);
+        filled++; mark(el, '#3DDC97');
+      } else { blank++; mark(el, '#F5B342'); }
     }
     // Dependent fields can rewrite earlier answers after the original input event.
-    if (written.length) await sleep(100);
+    if (written.length || selections.length) await sleep(100);
+    for (const [el, retained] of selections) {
+      if (el.isConnected && retained()) continue;
+      filled--; blank++;
+      if (el.isConnected) mark(el, '#F5B342');
+    }
     for (const [el, expected] of written) {
       if (edited.has(el)) { filled--; continue; }
       if (el.isConnected && el.value === expected) continue;
@@ -369,16 +384,18 @@
     const month = box.querySelector('[data-automation-id="dateSectionMonth-input"], input[aria-label*="Month" i]');
     const year = box.querySelector('[data-automation-id="dateSectionYear-input"], input[aria-label*="Year" i]');
     if ([month, year].some(el => el && (el.value || edited.has(el)))) return;
-    let ok = true;
+    let ok = !!(month && d.month || year && d.year);
     if (month && d.month) { await keyType(month, String(d.month)); ok = ok && +month.value === d.month; }
     if (year) { await keyType(year, String(d.year)); ok = ok && +year.value === d.year; }
     if (!year && !month) ok = false;
     (ok ? report.done : report.miss).push(what);
   };
   const setText = (el, v, report, what) => {
-    if (!el) { report.miss.push(what); return; }
+    if (!el || !v || !txt(v) || el.disabled || el.readOnly) { report.miss.push(what); return; }
     if (el.value || edited.has(el)) return;
-    setValue(el, v); mark(el, '#3DDC97'); report.done.push(what);
+    setValue(el, v);
+    if (!el.isConnected || !txt(el.value)) { report.miss.push(what); return; }
+    mark(el, '#3DDC97'); report.done.push(what);
   };
   const isTitle = (e) => e.getAttribute('data-automation-id') === 'jobTitle' || /^job title/i.test(txt(labelFor(e)).replace(/[*✱]/g, ''));
   const workPanels = () => {
@@ -446,7 +463,7 @@
     let ok;
     if (el.tagName === 'BUTTON') { ok = !!wdValue(el) || await pickList(el, v, kind); await closePopup(el); }
     else if (el.getAttribute('data-automation-id') === 'searchBox') { ok = !!promptChosen(el) || await pickPrompt(el, v, kind); await closePopup(el); }
-    else { setValue(el, v); ok = true; }
+    else { setValue(el, v); ok = el.isConnected && !!txt(el.value); }
     if (ok) mark(fieldBox(el), '#3DDC97');
     (ok ? report.done : report.miss).push(what);
   };
