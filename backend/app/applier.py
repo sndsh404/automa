@@ -655,7 +655,7 @@ def announce(job: dict) -> None:
     todo = [t for t in (f"{missing} field(s) need you" if missing else "", f"{ready} essay(s) to check" if ready else "",
                         f"{ask} essay(s) need a detail from you" if ask else "",
                         "the form says not to use AI" if d.get("ai_ban") else "") if t]
-    msg = (f"can't be completed as-is ({blocked[0][:80]}), skip it?" if blocked else
+    msg = ("Review the application requirements" if blocked else
            ", ".join(todo) or "everything filled, check and approve")
     notify.send(f'Draft ready: {job["company"]}', f'{job["title"]}: {msg}.', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)})
 
@@ -664,6 +664,12 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
     """Re-open the form, fill exactly the values you approved, and submit. Runs only after your approval."""
     shot = str(config.SCREENSHOTS / f'{job["id"].replace(":", "_")}.png')
     problems = []
+    unresolved = {}
+
+    def flag(field, kind="failed"):
+        unresolved[field["fkey"]] = {"kind": "documents" if field["kind"] == "file" else kind,
+                                      "label": field["label"][:140] or "Unlabelled field"}
+
     with sync_playwright() as pw:
         browser, page, fields = _open_form(pw, job)
         if not values or not any(f["kind"] != "file" for f in fields):
@@ -672,15 +678,19 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             v = values.get(f["fkey"], "")
             if not v:
                 if f["required"] and not f["value"]:
+                    flag(f, "selection" if f.get("options") else "missing")
                     problems.append(f'{f["label"]}: empty')
                 continue
             try:
                 _fill(page, f, v, resume_path)
             except Exception as e:
                 page.keyboard.press("Escape")
+                flag(f)
                 problems.append(f'{f["label"]}: {e}'[:200])
         if page.locator('input[type=file]:required:not(:disabled), input[type=file][aria-required=true]:not(:disabled)').evaluate_all(
                 "els => els.some(el => !el.files.length)") is True:
+            if not any(i["kind"] == "documents" for i in unresolved.values()):
+                unresolved[None] = {"kind": "documents", "label": "Required upload"}
             problems.append("Required upload is empty. Attach it on the live form.")
         current_keys = {f["fkey"] for f in fields}
         if any(v and key not in current_keys for key, v in values.items()):
@@ -700,6 +710,7 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
                 continue
             element = page.locator(f'[data-automa="{f["ref"]}"]')
             if element.count() != 1 or element.input_value() != _field_text(f, v):
+                flag(f)
                 problems.append(f'{f["label"]}: answer changed or is no longer present')
         if _captcha(page):
             problems.append("CAPTCHA on the page - open the link and finish this one on the site")
@@ -707,9 +718,16 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             page.screenshot(path=shot, full_page=True)
             browser.close()
             _set_status(job["id"], "needs_review", notes="; ".join(problems)[:1000], screenshot=shot)
+            captcha = any("CAPTCHA" in x for x in problems)
+            issues = list(unresolved.values())
+            if captcha:
+                issues.append({"kind": "captcha", "label": "Check site verification"})
+            if not issues:
+                issues.append({"kind": "manual", "label": "Review the changed application form"})
             task = _inbox("review_draft", job, f'Fix before submit: {job["company"]}', "; ".join(problems)[:500],
-                   payload={"finish_reason": "captcha" if any("CAPTCHA" in x for x in problems) else "form"})
-            notify.send("Couldn't submit yet", f'{job["company"]}: {problems[0]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
+                   payload={"finish_reason": "captcha" if captcha else "form",
+                            "steps": {"draft": {"total": 0, "complete": 0, "issues": issues}}})
+            notify.send("Couldn't submit yet", f'{job["company"]}: {len(issues)} items to review', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
             return "needs_review"
         submit = page.locator(SUBMIT_BUTTON).first
         prior_success = SUCCESS.search(page.inner_text("body"))

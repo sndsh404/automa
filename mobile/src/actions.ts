@@ -64,5 +64,5 @@ export function browserTarget(i: InboxItem) {
      (live || (i.payload?.destination !== 'review' && ['captcha', 'verification', 'form'].includes(reason(i)))))) return null;
   const url = i.payload?.url || i.url;
   return url && /^https?:\/\/[^/\s]+/i.test(url)
-    ? { url, jobId: i.job_id, company: i.company, role: i.job_title } : null;
+    ? { url, jobId: i.job_id, company: i.company, role: i.job_title, guided: true } : null;
 }

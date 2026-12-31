@@ -56,7 +56,8 @@ def update(report: Report):
         payload = json.loads(task["payload"] or "{}") if task else {"finish_reason": "form", "standalone": True}
         steps = payload.setdefault("steps", {})
         had_issues = any(s["issues"] for s in steps.values())
-        steps.pop("draft", None)  # The live form supersedes the draft snapshot.
+        if report.total and not any(i.kind in ("login", "embedded") for i in report.issues):
+            steps.pop("draft", None)  # Only a rendered form supersedes the draft snapshot.
         if report.issues:
             if report.step not in steps and len(steps) >= 50:
                 raise ValueError("Too many steps")

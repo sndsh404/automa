@@ -247,6 +247,11 @@ def test_final_field_blur_before_offline_submit(page, monkeypatch, tmp_path, tri
     result = applier.submit_final(job, {"story": "Fully approved text"}, "")
     assert page.evaluate("window.recorded") == (None if trim else "Fully approved text")
     assert result == ("needs_review" if trim else "submitted")
+    if trim:
+        issues = applier._inbox.call_args.kwargs["payload"]["steps"]["draft"]["issues"]
+        assert issues == [{"label": "Why this role?", "kind": "failed"}]
+        assert "Why this role" not in str(applier.notify.send.call_args)
+        assert "Fully approved text" not in str(applier.notify.send.call_args)
 
 
 @pytest.mark.parametrize("markup", [
@@ -313,3 +318,23 @@ def test_guide_wraps_and_clears_without_changing_answers(page):
     assert not send(page, "guide")["issues"]
     assert not page.locator("[data-automa-help]").count()
     assert page.input_value("#c") == "Keep"
+
+
+def test_conditional_field_and_step_identity(page):
+    form(page, """<h2 aria-current="step">Education</h2><input required value="Known">
+        <label hidden>Degree<input required id=degree></label>""")
+    initial = send(page, "guide")
+    assert not initial["issues"]
+    page.evaluate("document.querySelector('label').hidden=false")
+    changed = send(page, "guide", scroll=False)
+    assert changed["step"] == initial["step"]
+    assert changed["issues"][0]["label"] == "Degree"
+    page.fill("#degree", "BS")
+    assert not send(page, "guide")["issues"]
+    page.evaluate("document.querySelector('h2').innerText='Experience'")
+    assert send(page, "audit")["step"] != initial["step"]
+
+
+def test_embedded_form_requires_manual_review(page):
+    form(page, '<iframe width=400 height=300 src="https://example.org/apply"></iframe>')
+    assert send(page, "audit")["issues"][0]["kind"] == "embedded"

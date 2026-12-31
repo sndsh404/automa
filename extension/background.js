@@ -43,7 +43,8 @@ async function keepAlive(p) {
 
 async function fill(tabId) {
   const job = await match(tabId);
-  let filled = 0, blank = 0, forms = 0, warning = '';
+  let filled = 0, blank = 0, forms = 0, warning = '', pending = 0;
+  let syncFailed = false;
   for (const f of await frames(tabId)) {
     const page = await send(tabId, f.frameId, { cmd: 'scan' });
     if (!page || !page.fields.length) continue;
@@ -53,8 +54,23 @@ async function fill(tabId) {
     const done = await send(tabId, f.frameId, { cmd: 'fill', values: r.values, kinds: r.kinds || {} });
     if (done) { filled += done.filled; blank += done.blank; }
     await send(tabId, f.frameId, { cmd: 'essayButtons' });
+    if (job) {
+      const report = await send(tabId, f.frameId, { cmd: 'guide', index: 0, scroll: pending === 0 });
+      if (!report?.issues) continue;
+      const { step, total, complete } = report;
+      const issues = report.issues.map(({ kind, label }) => ({ kind, label }));
+      pending += issues.length;
+      if (total || issues.length) {
+        await post('/assistance', { job_id: job.job_id, step, total, complete, issues })
+          .catch(() => { syncFailed = true; });
+      }
+    }
   }
   if (!forms) return { msg: 'No form fields on this page yet. Open the application form, then Fill again.' };
+  if (pending || syncFailed) {
+    const status = syncFailed ? 'Checklist sync failed. Review this page.' : 'Review highlighted fields.';
+    return { msg: [warning, 'Filled ' + filled + '. ' + pending + ' to review.', status].filter(Boolean).join(' '), job };
+  }
   if (warning) return { msg: `⚠ ${warning} Filled ${filled}.`, job };
   return { msg: `Filled ${filled}.${blank ? ` ${blank} need you (yellow).` : ''} Check, then press the site's Submit.`, job };
 }

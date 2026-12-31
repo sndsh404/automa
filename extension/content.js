@@ -645,6 +645,17 @@
 
   // Only references and prompts leave this audit. Never send typed values or filenames.
   const attempted = new WeakSet();
+  // Keep a stable page identity across conditional changes. Never persist URLs or query tokens.
+  const stepKey = () => {
+    const step = document.querySelector('[aria-current="step"],[data-automation-id="progressBarActiveStep"]');
+    const url = new URL(location.href);
+    const part = url.searchParams.get('step') || url.searchParams.get('page') || '';
+    const heading = step || [...document.querySelectorAll('h1,h2,[role=heading]')].find(vis);
+    const key = [location.origin, location.pathname, part, txt(heading?.innerText)].join('|');
+    let hash = 2166136261;
+    for (const ch of key) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
+    return 'page_' + (hash >>> 0).toString(36);
+  };
   const audit = () => {
     const issues = [];
     let total = 0, complete = 0;
@@ -660,11 +671,12 @@
       const required = el.required || el.closest('[aria-required=true]') || /\*\s*$/.test(f.label) ||
         group.some(g => g.required && !g.disabled);
       const choice = f.tag === 'select' || f.role === 'combobox' || group.length;
-      const invalid = el.getAttribute('aria-invalid') === 'true' || el.validity?.valid === false ||
+      const picked = f.role === 'combobox' && chosen(el);
+      const invalid = el.getAttribute('aria-invalid') === 'true' || (!picked && el.validity?.valid === false) ||
         group.some(g => g.validity?.valueMissing);
-      const present = f.type === 'file' ? !!el.files?.length : group.length ?
+      const present = picked || (f.type === 'file' ? !!el.files?.length : group.length ?
         group.some(g => g.checked || g.getAttribute('aria-pressed') === 'true') :
-        !!txt(f.value) && !(choice && /^(select( one| an option)?|choose( one)?|--|please select)[. …]*$/i.test(txt(f.value)));
+        !!txt(f.value) && !(choice && /^(select( one| an option)?|choose( one)?|--|please select)[. …]*$/i.test(txt(f.value))));
       const sensitive = /sponsor|work authori[sz]|authorized to work|citizenship/i.test(f.label);
       if (!required && !invalid && !present && !attempted.has(el) && !sensitive) continue;
       total++;
@@ -681,11 +693,15 @@
       const el = [...document.querySelectorAll(selector)].find(vis);
       if (el) add(el, kind, label);
     }
-    return { total, complete, issues };
+    if (!total && !issues.length) {
+      const frame = [...document.querySelectorAll('iframe')].find(el => vis(el) && el.offsetHeight > 200 && el.offsetWidth > 200);
+      if (frame) add(frame, 'embedded', 'Inspect the embedded form manually');
+    }
+    return { step: stepKey(), total, complete, issues };
   };
 
   // Outline without clicking, focusing, or changing an answer.
-  const guide = index => {
+  const guide = (index, scroll) => {
     const report = audit();
     let style = document.getElementById('automa-guide-style');
     if (!style) {
@@ -709,7 +725,7 @@
       target.dataset.automaHelp = issue.kind;
       if (i === report.index) {
         target.dataset.automaCurrent = 'true';
-        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        if (scroll) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
     });
     return report;
@@ -717,7 +733,7 @@
 
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (m.cmd === 'scan') { (isWD ? loadOptions() : Promise.resolve()).catch(() => {}).then(() => reply({ fields: scan(), url: location.href })); return true; }
-    else if (m.cmd === 'guide') reply(guide(m.index || 0));
+    else if (m.cmd === 'guide') reply(guide(m.index || 0, m.scroll !== false));
     else if (m.cmd === 'audit') reply(audit());
     else if (m.cmd === 'fill') {
       for (const el of document.querySelectorAll('[data-automa]')) {

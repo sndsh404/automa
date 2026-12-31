@@ -6,7 +6,7 @@ import { issueAction } from '../actions';
 import { api, authHeader, serverUrl, type StepReport } from '../api';
 import { c } from '../theme';
 
-export type BrowseTarget = { url: string; jobId?: string; company?: string; role?: string };
+export type BrowseTarget = { url: string; jobId?: string; company?: string; role?: string; guided?: boolean };
 
 // A normal Chrome user agent: some logins (Google SSO on Handshake) refuse in-app browsers otherwise.
 const UA = 'Mozilla/5.0 (Linux; Android 14; CPH2611) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
@@ -54,6 +54,13 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
   const [page, setPage] = useState({ url: target.url, title: '', canBack: false });
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState(target.jobId ? 'Log in if asked, open the application form, then tap Fill.' : 'Open a job, then tap "Add job".');
+  const [watch, setWatch] = useState(!!target.guided);
+  const [loaded, setLoaded] = useState(false);
+  const [ready, setReady] = useState(false);
+  const lastReport = useRef('');
+  const lastStep = useRef('');
+  const checking = useRef(false);
+  const generation = useRef(0);
   const [guide, setGuide] = useState<(StepReport & { index: number }) | null>(null);
   const [frameUrl, setFrameUrl] = useState('');
 
@@ -73,7 +80,7 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
   useEffect(() => {
     fetch(`${serverUrl()}/ext/content.js`, { headers: authHeader() })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`Laptop server said ${r.status}`))))
-      .then((t) => { script.current = t; })
+      .then((t) => { script.current = t; setReady(true); })
       .catch((e) => setMsg(`Couldn't load the fill script: ${e.message}. Is the laptop on?`));
   }, []);
 
@@ -112,15 +119,28 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
     }
   };
 
-  const recheck = async (index = 0) => {
-    const r = await ext({ cmd: 'guide', index }, 6000);
-    if (!Array.isArray(r?.issues)) throw new Error('Cannot inspect this page. Review it manually.');
+  const recheck = async (index = 0, automatic = false) => {
+    const version = generation.current;
+    const scroll = !automatic || !lastStep.current;
+    const r = await ext({ cmd: 'guide', index, scroll }, 6000);
+    if (version !== generation.current) return null;
+    if (!Array.isArray(r?.issues) || !Number.isInteger(r.index) ||
+        !r.issues.every((issue: unknown) => issue && typeof issue === 'object' &&
+          'label' in issue && typeof issue.label === 'string' && 'kind' in issue && typeof issue.kind === 'string' &&
+          Object.hasOwn(issueAction, issue.kind))) throw new Error('Cannot inspect this page. Review it manually.');
     const report = { total: r.total, complete: r.complete,
       issues: r.issues.map(({ kind, label }: { kind: string; label: string }) => ({ kind, label })) };
-    setGuide({ ...report, index: r.index });
-    if (target.jobId && (report.total || report.issues.length)) {
-      await api.assistance(target.jobId, 'current', report);
+    const key = JSON.stringify([r.step, report]);
+    if (!automatic || key !== lastReport.current) {
+      setGuide({ ...report, index: r.index });
+      if (target.jobId && key !== lastReport.current && (report.total || report.issues.length)) {
+        await api.assistance(target.jobId, r.step, report);
+      }
+      if (version !== generation.current) return null;
+      lastReport.current = key;
+      if (report.issues.length || report.total) lastStep.current = r.step;
     }
+    if (!automatic) setWatch(true);
     return report;
   };
   const jump = (index: number) => {
@@ -128,10 +148,33 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
     setBusy('check');
     recheck(index).then(r => {
       setBusy('');
+      if (!r) return;
       setMsg(r.issues.length ? 'Review the highlighted items.' : r.total ?
         'No issues detected on this page. Check the site before submitting.' : 'No fields detected. Review the site manually.');
     }).catch(fail);
   };
+
+  // Recheck the rendered controls without moving the user's scroll position or filling again.
+  const tick = useRef(async () => {});
+  useEffect(() => {
+    tick.current = async () => {
+      if (checking.current || busy || !loaded || !ready || !watch) return;
+      checking.current = true;
+      try {
+        await recheck(guide?.index ?? 0, true);
+      } catch {
+        setMsg('Automatic check interrupted. Tap Recheck to retry.');
+      } finally {
+        checking.current = false;
+      }
+    };
+  });
+  useEffect(() => {
+    if (!loaded || !ready || !watch) return;
+    const first = setTimeout(() => tick.current(), 500);
+    const timer = setInterval(() => tick.current(), 2500);
+    return () => { clearTimeout(first); clearInterval(timer); };
+  }, [loaded, ready, watch]);
 
   // Same steps as the extension's Fill: Workday's resume sections first (jobs, education, languages,
   // websites), then every field from your saved answers, then a draft button under each essay box.
@@ -191,6 +234,7 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
       if (!res.ok) throw new Error('No resume PDF on the laptop yet');
       const name = res.headers.get('content-disposition')?.match(/filename="?([^";]+)/)?.[1] ?? 'resume.pdf';
       const r = await ext({ cmd: 'attach', b64: await blobToBase64(await res.blob()), name });
+      if (r?.ok) await recheck();
       setBusy(''); setMsg(r?.ok ? 'Resume attached. Check the file name on the page.' : (r?.error || 'Check the resume field and attach manually.'));
     } catch (e) { fail(e as Error); }
   };
@@ -216,7 +260,15 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
         source={{ uri: target.url }}
         userAgent={UA}
         onMessage={onMessage}
-        onLoadStart={() => setGuide(null)}
+        onLoadStart={() => {
+          generation.current++;
+          lastStep.current = '';
+          lastReport.current = '';
+          setLoaded(false);
+          setFrameUrl('');
+          setGuide(null);
+        }}
+        onLoadEnd={() => setLoaded(true)}
         onNavigationStateChange={(n: WebViewNavigation) => setPage({ url: n.url, title: n.title, canBack: n.canGoBack })}
         sharedCookiesEnabled
         thirdPartyCookiesEnabled

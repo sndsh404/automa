@@ -141,3 +141,18 @@ def test_one_private_alert_per_open_checklist(isolated, monkeypatch):
     send.assert_called_once()
     assert send.call_args.args[2] == {"tab": "inbox", "job_id": "x", "item_id": str(first["item"])}
     assert "Transcript" not in str(send.call_args)
+
+
+def test_multi_step_recheck_preserves_other_pages(isolated):
+    from app import assistance
+    first = report(isolated)
+    second = first.model_copy(update=dict(step="second"))
+    task = assistance.update(first)
+    result = assistance.update(second)
+    assert result["item"] == task["item"] and result["count"] == 2 and not result["alert"]
+    assert assistance.update(first.model_copy(update=dict(issues=[], total=0, complete=0))) is None
+    assert assistance.update(first.model_copy(update=dict(issues=[], complete=2)))["count"] == 1
+    assert assistance.update(second.model_copy(update=dict(issues=[], complete=2)))["count"] == 0
+    with db.conn() as c:
+        assert c.execute("SELECT resolved FROM inbox").fetchone()["resolved"] == 1
+        assert c.execute("SELECT status FROM applications").fetchone()["status"] == "manual"
