@@ -236,7 +236,103 @@
     return false;
   };
 
+  // Short-lived, per-frame recovery. Never serialize the values or replay a
+  // choice, essay, custom widget, or an ambiguous education/employment row.
+  let fillGeneration = 0;
+  let stopRecovery = () => {};
+  const recoveryLabel = el => txt(labelFor(el)).replace(/\s*\*$/, '').toLowerCase();
+  const recoverable = el => el instanceof HTMLInputElement &&
+    ['text', 'email', 'tel'].includes(el.type) && el.name &&
+    !el.matches('[role],[list],[aria-autocomplete],[autocomplete="one-time-code"]') &&
+    /^(first name|last name|full name|email( address)?|phone( number)?|university|school|college)$/.test(recoveryLabel(el));
+  const dependencies = root => JSON.stringify([...root.querySelectorAll(
+    'select,input[type=radio],input[type=checkbox],[role=combobox],input[name*="country" i]'
+  )].map(e => [e.name, e.value, e.checked, e.getAttribute('aria-valuetext')]));
+
+  const watchAnswers = (written, step, url) => {
+    if (!written.length || step !== stepKey() || url !== location.href) return;
+    const entries = new Map();
+    for (const [el, value, parents] of written) {
+      if (parents === null || !el.isConnected || edited.has(el) || !recoverable(el) || el.value !== value ||
+          !el.validity.valid || el.getAttribute('aria-invalid') === 'true') continue;
+      const root = el.form || document.body;
+      const label = recoveryLabel(el);
+      if (document.getElementsByName(el.name).length !== 1 ||
+          [...root.querySelectorAll('input')].filter(x => recoveryLabel(x) === label).length !== 1) continue;
+      entries.set(el.name, { root, label, type: el.type, value, parents, retries: 0 });
+    }
+    if (!entries.size) return;
+
+    let timer, poll, expiry, budget = 8;
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(check, 400);
+    });
+    const stop = () => {
+      entries.clear();
+      observer.disconnect();
+      clearTimeout(timer);
+      clearInterval(poll);
+      clearTimeout(expiry);
+      window.removeEventListener('pagehide', stop);
+      document.removeEventListener('reset', stop, true);
+      document.removeEventListener('submit', stop, true);
+      document.removeEventListener('input', relinquish, true);
+      document.removeEventListener('change', relinquish, true);
+    };
+    const relinquish = e => {
+      if (e.isTrusted) entries.delete(e.target.name);
+      if (!entries.size) stop();
+    };
+    function check() {
+      if (url !== location.href || step !== stepKey()) return stop();
+      for (const [name, item] of entries) {
+        const matches = document.getElementsByName(name);
+        if (!item.root.isConnected || matches.length > 1) { entries.delete(name); continue; }
+        if (!matches.length) continue;
+        const el = matches[0];
+        if ((el.form || document.body) !== item.root || !recoverable(el) ||
+            el.type !== item.type || recoveryLabel(el) !== item.label || edited.has(el)) {
+          entries.delete(name);
+          continue;
+        }
+        attempted.add(el); // Include recreated optional fields in the next Action Center audit.
+        if (dependencies(item.root) !== item.parents || (el.value && el.value !== item.value)) {
+          entries.delete(name);
+          continue;
+        }
+        if (el.value || !vis(el) || el.matches(':disabled,:read-only,:focus') ||
+            el.closest('[hidden],[inert],[aria-hidden=true]') || el.getAttribute('aria-invalid') === 'true') continue;
+        if ([...item.root.querySelectorAll('input')].filter(x => recoveryLabel(x) === item.label).length !== 1) {
+          entries.delete(name);
+          continue;
+        }
+        item.retries++;
+        budget--;
+        try {
+          if (!writeAnswer(el, item.value)) entries.delete(name);
+        } catch { entries.delete(name); }
+        if (item.retries >= 2) entries.delete(name);
+        if (!budget) break;
+      }
+      if (!entries.size || !budget) stop();
+    }
+    stopRecovery = stop;
+    observer.observe(document.body, { childList: true, subtree: true });
+    // Property-only resets do not generate DOM mutations.
+    poll = setInterval(check, 1000);
+    expiry = setTimeout(stop, 30000);
+    window.addEventListener('pagehide', stop);
+    document.addEventListener('reset', stop, true);
+    document.addEventListener('submit', stop, true);
+    document.addEventListener('input', relinquish, true);
+    document.addEventListener('change', relinquish, true);
+  };
+
   const fill = async (values, kinds) => {
+    const generation = ++fillGeneration;
+    stopRecovery();
+    const step = stepKey(), url = location.href;
     let filled = 0, blank = 0;
     const later = [], written = [], selections = [];
     const history = isWD ? workPanels() : [];
@@ -269,7 +365,7 @@
           selections.push([el, () => o.selected && el.value === o.value]);
         } else if (!el.value) {
           if (!writeAnswer(el, v)) throw new Error('Answer needs review');
-          written.push([el, el.value]);
+          written.push([el, el.value, recoverable(el) ? dependencies(el.form || document.body) : null]);
         } else continue; // never overwrite what's already there
         filled++; mark(el, '#3DDC97');
       } catch (e) { blank++; mark(el, '#F5B342'); }
@@ -307,6 +403,7 @@
         mark(el, '#F5B342');
       }
     }
+    if (generation === fillGeneration) watchAnswers(written, step, url);
     return { filled, blank };
   };
 

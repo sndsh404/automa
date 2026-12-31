@@ -338,3 +338,51 @@ def test_conditional_field_and_step_identity(page):
 def test_embedded_form_requires_manual_review(page):
     form(page, '<iframe width=400 height=300 src="https://example.org/apply"></iframe>')
     assert send(page, "audit")["issues"][0]["kind"] == "embedded"
+
+
+SCHOOL = '<form><input name="school" aria-label="University"></form>'
+
+
+def test_recovery_rebuild_and_silent_reset(page):
+    form(page, SCHOOL)
+    assert fill(page, "SFBU")["filled"] == 1
+    page.evaluate("""document.querySelector('form').innerHTML =
+        '<input id="new" name="school" aria-label="University">'""")
+    page.wait_for_function("document.querySelector('#new').value === 'SFBU'", timeout=2500)
+    page.evaluate("document.querySelector('#new').value = ''")
+    page.wait_for_function("document.querySelector('#new').value === 'SFBU'", timeout=2500)
+    page.evaluate("document.querySelector('#new').value = ''")
+    page.wait_for_timeout(1300)
+    assert page.locator("input").input_value() == ""
+    report = send(page, "audit")
+    assert report["issues"][0]["kind"] == "failed"
+    assert "SFBU" not in str(report)
+
+
+@pytest.mark.parametrize("scenario", ["manual", "parent", "step", "ambiguous", "reset", "different"])
+def test_recovery_respects_ownership_and_context(page, scenario):
+    form(page, SCHOOL.replace("</form>", '<select><option>US</option><option>CA</option></select></form>'))
+    fill(page, "SFBU")
+    school = page.locator("input").first
+    if scenario == "manual":
+        school.fill("")
+        school.blur()
+    elif scenario == "parent":
+        page.select_option("select", label="CA")
+    elif scenario == "step":
+        page.evaluate("history.pushState({}, '', '?step=2')")
+    elif scenario == "ambiguous":
+        page.evaluate("document.querySelector('form').insertAdjacentHTML('beforeend','<input name=other aria-label=University>')")
+    elif scenario == "reset":
+        page.evaluate("document.querySelector('form').reset()")
+    school.evaluate("(el, value) => el.value = value", "New" if scenario == "different" else "")
+    page.wait_for_timeout(1300)
+    assert school.input_value() == ("New" if scenario == "different" else "")
+
+
+def test_delayed_property_reset_without_dom_mutation(page):
+    form(page, SCHOOL)
+    fill(page, "SFBU")
+    page.evaluate("setTimeout(() => document.querySelector('input').value = '', 5100)")
+    page.wait_for_timeout(6500)
+    assert page.locator("input").input_value() == "SFBU"
