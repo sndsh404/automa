@@ -55,7 +55,7 @@ async function fill(tabId) {
     await send(tabId, f.frameId, { cmd: 'essayButtons' });
   }
   if (!forms) return { msg: 'No form fields on this page yet. Open the application form, then Fill again.' };
-  if (warning) return { msg: `⚠ ${warning} You can't apply on F-1, so it's off your list. Filled ${filled} anyway.`, job };
+  if (warning) return { msg: `⚠ ${warning} Filled ${filled}.`, job };
   return { msg: `Filled ${filled}.${blank ? ` ${blank} need you (yellow).` : ''} Check, then press the site's Submit.`, job };
 }
 

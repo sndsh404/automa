@@ -232,3 +232,14 @@ def test_correcting_an_old_draft_does_not_change_your_saved_facts(monkeypatch):
     assert ask(SPONSOR_Q) == "Yes" and ask(AUTH_Q) == "Yes"
     assert ask("Are you authorized to work in the US without sponsorship?") == "No"
     assert ask("Email", []) == "sam@example.com" and ask("Reference email", []) == "prof@example.edu"
+
+
+def test_sponsorship_wording_never_flags_or_removes_a_job(monkeypatch):
+    _old_draft()
+    monkeypatch.setattr(main.pipeline, "flag", lambda *_: pytest.fail("autofill must not flag jobs"))
+    result = main.autofill_resolve(main.PageFields(job_id="j", fields=[
+        main.PageField(ref="1", label="Are you a US citizen?", options=YN),
+        main.PageField(ref="2", label="We do not sponsor visas. Can you work here?", options=YN),
+    ]))
+    assert "Review" in result["warning"]
+    assert main._app("j")["status"] == "needs_review"

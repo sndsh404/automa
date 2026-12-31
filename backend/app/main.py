@@ -1050,9 +1050,7 @@ class PageFields(BaseModel):
     fields: list[PageField]
 
 
-# A form that only takes citizens / green card holders and says so ("We are unfortunately not sponsoring any visas").
-# Both are needed: "Will you require sponsorship?" alone is a normal question, and CPT internships need none.
-CITIZEN_Q = re.compile(r"\b(u\.?s\.? citizen|green card|permanent resident|u\.?s\.? person)\b", re.I)
+# Form prompts are advisory and cannot establish the applicant's eligibility.
 NO_SPONSOR = re.compile(r"\b(not|unable to|cannot|can'?t|do not|don'?t|will not|won'?t|does not)\s+(currently\s+)?(be\s+)?"
                         r"(sponsor\w*|provid\w* (visa |work )?sponsorship|offer\w* (visa |work )?sponsorship)|"
                         r"\bno (visa |work )?sponsorship\b|\bsponsorship (is )?not (available|provided|offered)\b", re.I)
@@ -1136,12 +1134,8 @@ def autofill_resolve(pf: PageFields):
             kinds[f["ref"]] = (p.get("answer_key") or "").split(":")[0]
     # kinds lets the page pick from a search dropdown the same way drafts do (a major never falls back to Other)
     res = {"values": out, "kinds": kinds}
-    labels = " ".join(f["label"] for f in fields)
-    hit = NO_SPONSOR.search(labels)
-    if hit and CITIZEN_Q.search(labels):
-        res["warning"] = "This form only takes US citizens and green card holders (it says it won't sponsor visas)."
-        if pf.job_id:
-            pipeline.flag(pf.job_id, "ineligible", f"Form: {hit.group(0)}")
+    if any(NO_SPONSOR.search(f["label"]) for f in fields):
+        res["warning"] = "Review the employer's sponsorship requirements before applying."
     return res
 
 

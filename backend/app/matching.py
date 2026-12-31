@@ -758,9 +758,7 @@ def features(job: dict, prof: dict, skills: set[str] | None = None) -> dict | No
     bio = bio_heavy(title, job.get("description") or "")
     if manual:
         pass
-    elif HARD_EXCLUDE.search(title) or link_degree(job.get("url", "")) or job.get("sponsorship") == "U.S. Citizenship is Required":
-        return None
-    elif any(k in low for k in CITIZEN_HINTS) and CITIZEN_ONLY.search(low):  # ITAR "U.S. person", "visa holders are not eligible": not F-1
+    elif HARD_EXCLUDE.search(title) or link_degree(job.get("url", "")):
         return None
     elif (reposted(job) and not (connection(job, prof) and names_company(job))) or _host(job.get("url", "")) in flag_memory()[1]:
         return None  # a job-matching / reposting site, not the employer's own posting
@@ -827,6 +825,8 @@ def features(job: dict, prof: dict, skills: set[str] | None = None) -> dict | No
         "location": 1.0 if (not locs or any(l in locs for l in pref_locs)) else 0.4,
         "fresh": math.exp(-max(age_days, 0) / 10),
         "research": 1.0 if RESEARCH.search(title) else 0.0,
+        "review_eligibility": job.get("sponsorship") == "U.S. Citizenship is Required" or
+                              (any(k in low for k in CITIZEN_HINTS) and bool(CITIZEN_ONLY.search(low))),
         "sponsor_risk": 1.0 if job.get("sponsorship") == "Does Not Offer Sponsorship" else 0.0,
         "low_competition": (lc := low_competition(job, job.get("_company_posts", 99), rank)),
         "crowded": crowded(job, job.get("_company_posts", 99), lc, rank),
@@ -980,8 +980,10 @@ def reasons(feat: dict, job: dict) -> list[str]:
         r.insert(0, f"Posted {'today' if d < 1 else f'{d:.0f} days ago'}" + (" (this week: top priority)" if d <= 7 else ""))
     elif feat["fresh"] > 0.6:
         r.append("Posted in the last few days")
+    if feat.get("review_eligibility"):
+        r.insert(0, "Review citizenship or work authorization requirements in the posting")
     if feat["sponsor_risk"]:
-        r.append("Caution: says no sponsorship (CPT may still be fine, verify)")
+        r.append("Review the employer's sponsorship policy")
     if job.get("sponsorship") == "Offers Sponsorship":
         r.append("Offers sponsorship")
     from . import recruiter
