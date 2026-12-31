@@ -986,7 +986,7 @@ def get_history():
     from . import history
     p = profile.load()
     return {"experience": history.experience(), "education": history.education(), "links": p.get("links", {}),
-            "languages": p.get("languages") or [{"language": "English", "fluent": True, "level": "fluent"}]}
+            "languages": p.get("languages") or []}
 
 
 @app.put("/profile", dependencies=A)

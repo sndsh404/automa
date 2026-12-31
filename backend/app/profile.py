@@ -44,7 +44,7 @@ DEFAULT_PROFILE = {
     "focus": "ML",  # "I'm a ... focused on <focus>"
     # Extra rules for the idea lists, e.g. funded competitors to route around and your main project's plan.
     "ideas_context": "",
-    "languages": [{"language": "English", "fluent": True, "level": "fluent"}],
+    "languages": [],
     "work_auth": {
         "status": "",
         "authorized_for_internship": True,

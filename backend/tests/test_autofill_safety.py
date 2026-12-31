@@ -263,3 +263,21 @@ def test_empty_widgets_never_count_as_filled(page, markup):
 def test_positive_native_choices_are_counted(page):
     form(page, '<input type=checkbox value=Yes><select><option value="">Select</option><option>Yes</option></select>')
     assert fill(page, "Yes") == {"filled": 2, "blank": 0}
+
+
+@pytest.mark.parametrize("language,level,question,option,expected", [
+    ("English", "fluent", "Overall", "Native", "Select One"),
+    ("English", "unknown", "Overall", "Fluent", "Select One"),
+    ("English", "fluent", "Reading", "Fluent", "Select One"),
+    ("Spanish", "fluent", "Overall", "Fluent", "Select One"),
+    ("English", "intermediate", "Overall", "Intermediate", "Intermediate"),
+])
+def test_language_ratings_require_exact_evidence(page, language, level, question, option, expected):
+    form(page, f"""<section><h2>Languages</h2><div>
+        <label for="lang">Language</label><input id="lang" value="{language}">
+        <label for="rating">{question}</label><button id="rating" aria-haspopup="listbox">Select One</button>
+        <div role="listbox"><div role="option" onclick="document.getElementById('rating').innerText=this.innerText">{option}</div></div>
+        </div></section>""")
+    send(page, "workday", history={"languages": [{"language": "English", "level": level}]})
+    fill(page, option)
+    assert page.locator("#rating").inner_text() == expected

@@ -236,12 +236,13 @@
     let filled = 0, blank = 0;
     const later = [], written = [], selections = [];
     const history = isWD ? workPanels() : [];
+    const languages = isWD && sectionOf(/^languages?$/i);
     for (const f of scan()) {
       const el = document.querySelector('[data-automa="' + f.ref + '"]');
       const v = values[f.ref];
       if (!el || f.type === 'file' || !el.isConnected || el.disabled || el.readOnly || edited.has(el)) continue;
       // The generic pass must never mix profile answers into Workday employment rows.
-      if (history.some(p => p.contains(el))) continue;
+      if ((languages && languages.contains(el)) || history.some(p => p.contains(el))) continue;
       if (el.tagName === 'SELECT' && selected(el)) continue;
       if ((isCombo(el, f) && el.tagName === 'INPUT') || f.wd) { later.push([f, el, v]); continue; } // one list open at a time
       if (!txt(v)) { if (!f.value) { blank++; mark(el, '#F5B342'); } continue; }
@@ -467,12 +468,8 @@
     if (ok) mark(fieldBox(el), '#3DDC97');
     (ok ? report.done : report.miss).push(what);
   };
-  const LEVELS = { native: [/native|bilingual|mother/i, /fluent|expert|excellent|advanced|proficient/i],
-    fluent: [/fluent|full professional/i, /advanced|expert|excellent|proficient/i, /native|bilingual/i] };
-  const bestLevel = (opts, level) => {
-    for (const rx of LEVELS[level] || LEVELS.fluent) { const o = opts.find((x) => rx.test(optText(x))); if (o) return o; }
-    return null;
-  };
+  const languageText = v => typeof v === 'string' ? v.trim().toLowerCase() : '';
+
 
   const workday = async (h) => {
     const report = { done: [], miss: [] };
@@ -528,16 +525,27 @@
       const rows = await ensureRows(lSec, LANG, langs.length, report, 'languages');
       for (let i = 0; i < Math.min(rows.length, langs.length); i++) {
         const r = rows[i], L = langs[i];
-        await put(firstIn(r, LANG), L.language, report, L.language, 'language');
+        const lang = firstIn(r, LANG);
+        if (!lang || !languageText(L.language)) continue;
+        await put(lang, L.language, report, L.language, 'language');
+        const current = lang.tagName === 'BUTTON' ? wdValue(lang) :
+          lang.getAttribute('data-automation-id') === 'searchBox' ? promptChosen(lang) : lang.value;
+        if (!lang.isConnected || languageText(current) !== languageText(L.language)) continue;
+        const overall = languageText(L.level);
+        const fluent = ['native', 'fluent'].includes(overall);
+        if (L.fluent === false && fluent) continue;
         const fl = firstIn(r, /fluent/i);
-        if (fl && fl.type === 'checkbox' && L.fluent && !fl.checked && !edited.has(fl)) { tap(fl); await sleep(300); }
+        if (fl && fl.type === 'checkbox' && L.fluent === true && fluent && /^(i am )?fluent( in this language)?$/i.test(wdQuestion(fl)) && !fl.checked && !edited.has(fl)) { tap(fl); await sleep(300); }
         for (const p of fieldsIn(r, /^(comprehension|overall|reading|speaking|writing|proficiency|level)/i)) {
           if (p.tagName !== 'BUTTON' || edited.has(p) || wdValue(p)) continue;
-          const o = bestLevel(await openList(p), L.level);
+          const skill = wdQuestion(p).toLowerCase().match(/\b(comprehension|reading|speaking|writing|listening)\b/)?.[1];
+          const level = skill ? languageText(L[skill]) : overall;
+          if (!level || /^(unknown|unspecified|select one)$/.test(level)) continue;
+          const o = (await openList(p)).find(opt => languageText(optText(opt)) === level);
           if (edited.has(p) || wdValue(p)) continue;
           if (o) { tap(o); await sleep(400); }
           await closePopup(p);
-          (o ? report.done : report.miss).push(`${L.language} ${wdQuestion(p).toLowerCase()}`);
+          (o && languageText(wdValue(p)) === level ? report.done : report.miss).push(`${L.language} ${wdQuestion(p).toLowerCase()}`);
         }
       }
     }
