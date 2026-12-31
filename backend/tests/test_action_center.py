@@ -73,11 +73,13 @@ def test_ambiguous_employer_email_does_not_pick_first_job():
         assert mail.match_application("jobs@example.org", "Frontend assessment", "", ordered) == jobs[1]
 
 
-def test_confirmation_clears_check_without_resubmission(isolated):
-    app = {"job_id": "example:2", "company": "Example", "title": "Intern", "status": "submitted"}
+@pytest.mark.parametrize("initial", ["submitted", "unconfirmed"])
+def test_confirmation_clears_check_without_resubmission(isolated, initial, monkeypatch):
+    monkeypatch.setattr(mail.matching, "learn", MagicMock())
+    app = {"job_id": "example:2", "company": "Example", "title": "Intern", "status": initial}
     with db.conn() as c:
         c.execute("INSERT INTO applications(job_id,status,created_at,updated_at) VALUES(?,?,1,1)",
-                  (app["job_id"], "submitted"))
+                  (app["job_id"], initial))
     applier._inbox("followup", {"id": app["job_id"]}, "Check submission")
     msg = EmailMessage()
     msg["Subject"] = "We received your application"
@@ -86,4 +88,14 @@ def test_confirmation_clears_check_without_resubmission(isolated):
     mail._handle(msg, [app])
     with db.conn() as c:
         assert c.execute("SELECT resolved FROM inbox").fetchone()["resolved"] == 1
+        assert c.execute("SELECT status FROM applications").fetchone()["status"] == "submitted"
+
+
+def test_manual_confirmation_only_advances_unconfirmed(isolated):
+    from app import main
+    with db.conn() as c:
+        c.execute("INSERT INTO applications(job_id,status,created_at,updated_at) VALUES('test','unconfirmed',1,1)")
+    task = applier._inbox("followup", {"id": "test"}, "Check submission", payload={"finish_reason": "confirmation"})
+    main.resolve_inbox(task, main.Answer(action="confirm"))
+    with db.conn() as c:
         assert c.execute("SELECT status FROM applications").fetchone()["status"] == "submitted"

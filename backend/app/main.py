@@ -541,6 +541,10 @@ def resolve_inbox(item_id: int, a: Answer):
             c.execute("UPDATE inbox SET resolved=1 WHERE answer_key=? AND resolved=0", (it["answer_key"],))
         else:
             c.execute("UPDATE inbox SET resolved=1 WHERE id=?", (item_id,))
+            if (it["kind"] == "followup" and a.action == "confirm" and not it["resolved"]
+                    and (it["payload"] or {}).get("finish_reason") == "confirmation"):
+                c.execute("UPDATE applications SET status='submitted', notes='', updated_at=? "
+                          "WHERE job_id=? AND status='unconfirmed'", (db.now(), it["job_id"]))
             if it["kind"] == "manual_step" and a.action == "done":
                 c.execute("UPDATE applications SET status='submitted', updated_at=? WHERE job_id=?",
                           (db.now(), it["job_id"]))

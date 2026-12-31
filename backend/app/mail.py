@@ -56,10 +56,10 @@ ATS_DOMAIN = re.compile(r"(^|\.)(ats\.rippling\.com|greenhouse(-mail)?\.io|ashby
 SUFFIX = re.compile(r"\b(inc|llc|ltd|corp|corporation|co|company|technologies|labs?|group|the)\b\.?", re.I)
 # Statuses an email may move an application out of, per kind (never downgrades an offer).
 MOVES = {
-    "submitted": {"queued", "tailoring", "filling", "needs_review", "manual", "approved", "submitting", "failed"},
-    "interview": {"submitted", "manual", "needs_review", "approved", "submitting", "failed"},
-    "rejected": {"submitted", "manual", "needs_review", "approved", "submitting", "failed", "interview"},
-    "offer": {"submitted", "manual", "needs_review", "approved", "submitting", "failed", "interview", "rejected"},
+    "submitted": {"queued", "tailoring", "filling", "needs_review", "manual", "approved", "submitting", "unconfirmed", "failed"},
+    "interview": {"submitted", "manual", "needs_review", "approved", "submitting", "unconfirmed", "failed"},
+    "rejected": {"submitted", "manual", "needs_review", "approved", "submitting", "unconfirmed", "failed", "interview"},
+    "offer": {"submitted", "manual", "needs_review", "approved", "submitting", "unconfirmed", "failed", "interview", "rejected"},
 }
 
 

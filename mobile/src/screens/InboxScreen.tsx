@@ -157,8 +157,8 @@ function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
         <Text style={s.title}>{item.company} / {item.job_title}</Text>
         <Text style={s.body}>{item.body}</Text>
         {reason(item) !== 'confirmation' && <Text style={s.body}>Check your email for instructions and deadlines.</Text>}
-        <Pressable style={s.ghost} onPress={() => onDone(item.id, 'dismiss')}>
-          <Text style={s.ghostText}>Mark task complete</Text>
+        <Pressable style={s.ghost} onPress={() => onDone(item.id, reason(item) === 'confirmation' ? 'confirm' : 'dismiss')}>
+          <Text style={s.ghostText}>{reason(item) === 'confirmation' ? 'I verified submission' : 'Mark task complete'}</Text>
         </Pressable>
       </View>
     );

@@ -7,12 +7,12 @@ import JobMenu, { MenuJob } from '../JobMenu';
 import type { BrowseTarget } from './BrowserScreen';
 
 const STATUS_COLOR: Record<string, string> = {
-  submitted: c.good, interview: c.accent, offer: c.good, rejected: c.bad, failed: c.bad,
+  unconfirmed: c.warn, submitted: c.good, interview: c.accent, offer: c.good, rejected: c.bad, failed: c.bad,
   needs_input: c.warn, needs_review: c.warn, manual: c.warn, queued: c.dim, tailoring: c.dim, filling: c.dim,
   approved: c.accent, submitting: c.accent, skipped: c.dim,
 };
 const FILTERS = ['all', 'active', 'submitted', 'interview', 'offer', 'rejected'];
-const ACTIVE = new Set(['queued', 'tailoring', 'filling', 'needs_review', 'manual', 'approved', 'submitting']);
+const ACTIVE = new Set(['unconfirmed', 'queued', 'tailoring', 'filling', 'needs_review', 'manual', 'approved', 'submitting']);
 
 export default function TrackerScreen({ onBrowse, refresh }: { onBrowse: (t: BrowseTarget) => void; refresh?: number }) {
   const [menu, setMenu] = useState<MenuJob | null>(null);

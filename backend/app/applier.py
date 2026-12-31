@@ -708,6 +708,7 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             notify.send("Couldn't submit yet", f'{job["company"]}: {problems[0]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
             return "needs_review"
         submit = page.locator(SUBMIT_BUTTON).first
+        prior_success = SUCCESS.search(page.inner_text("body"))
         clicked_at = time.time()
         submit.click()
         text = ""
@@ -729,7 +730,7 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
         site_errors = [e.strip() for e in page.locator(FORM_ERRORS).all_inner_texts() if e.strip()][:3]
         page.screenshot(path=shot, full_page=True)
         browser.close()
-    if SUCCESS.search(text):
+    if SUCCESS.search(text) and not (prior_success or challenged or site_errors or VERIFY_CODE.search(text)):
         _set_status(job["id"], "submitted", screenshot=shot, notes="")
         notify.send("Submitted", f'{job["company"]} - {job["title"]}', {"tab": "tracker"})
         return "submitted"
@@ -750,11 +751,10 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
         notify.send(f"{label} - not sent", f'{job["company"]} - {job["title"]}\nAction Center',
                     {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
         return "needs_review"
-    # Submit was clicked and no error showed, but the confirmation wasn't recognised. It most likely went
-    # through: never mark it failed (that invites a duplicate). Gmail sync confirms it when the email arrives.
-    note = "Submitted, but the confirmation page wasn't recognised. Check the screenshot or your email before re-applying."
-    _set_status(job["id"], "submitted", screenshot=shot, notes=note)
+    # No receipt. Keep this out of both the retry queue and submitted totals.
+    note = "Submission unconfirmed. Check your email or the employer portal before trying again."
+    _set_status(job["id"], "unconfirmed", screenshot=shot, notes=note)
     task = _inbox("followup", job, "Check submission", "Check your email or the employer portal before trying again. Do not resubmit.",
            payload={"finish_reason": "confirmation"})
     notify.send("Check submission", f'{job["company"]} - {job["title"]}', {"tab": "inbox", "job_id": job["id"], "item_id": str(task)}, urgent=True)
-    return "submitted"
+    return "unconfirmed"

@@ -12,7 +12,7 @@ const call = (action, ms = 15000, extra = {}) => Promise.race([
 // same colours and words as the phone's tracker
 const STATUS = {
   needs_review: ['Review', '--warn'], manual: ['On site', '--warn'], queued: ['Drafting', '--dim'],
-  submitted: ['Submitted', '--good'], interview: ['Interview', '--accent'], offer: ['Offer', '--good'], rejected: ['Rejected', '--bad'],
+  unconfirmed: ['Unconfirmed', '--warn'], submitted: ['Submitted', '--good'], interview: ['Interview', '--accent'], offer: ['Offer', '--good'], rejected: ['Rejected', '--bad'],
 };
 const AVATAR = ['#8B7CFF', '#4FD1C5', '#F78FB3', '#FFB86B', '#6BB8FF', '#3DD68C', '#C792EA', '#FF8A65'];
 const avatar = (name) => {
@@ -48,7 +48,7 @@ async function loadPage() {
 // ---- your applications, same list as the app ----
 const FILTERS = [
   ['matches', 'Matches', () => false], // its own list: new roles to pass or apply, not applications
-  ['todo', 'To do', (r) => ['needs_review', 'manual', 'queued'].includes(r.status)],
+  ['todo', 'To do', (r) => ['needs_review', 'manual', 'queued', 'unconfirmed'].includes(r.status)],
   ['review', 'Review', (r) => r.status === 'needs_review'],
   ['manual', 'On site', (r) => r.status === 'manual'],
   ['submitted', 'Submitted', (r) => ['submitted', 'interview', 'offer'].includes(r.status)],

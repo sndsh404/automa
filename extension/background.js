@@ -120,7 +120,7 @@ async function status(tabId) {
   const job = await match(tabId);
   for (const f of await frames(tabId)) send(tabId, f.frameId, { cmd: 'essayButtons' }); // essay boxes get their button
   // A tracked posting that says it's closed (LinkedIn only shows this when you're logged in): take it off your list.
-  if (job && !['submitted', 'interview', 'offer', 'rejected', 'skipped'].includes(job.status)) {
+  if (job && !['unconfirmed', 'submitted', 'interview', 'offer', 'rejected', 'skipped'].includes(job.status)) {
     const page = await send(tabId, 0, { cmd: 'closed' });
     if (page?.closed) {
       await post(`/applications/${encodeURIComponent(job.job_id)}/closed`, {});
@@ -133,7 +133,7 @@ async function status(tabId) {
 // The same list the app shows: what's waiting for you, best first (the server already orders it).
 async function queue() {
   const rows = await (await api('/applications')).json();
-  const want = { needs_review: 'Review', manual: 'On the site', queued: 'Being drafted', submitted: 'Submitted',
+  const want = { unconfirmed: 'Check submission', needs_review: 'Review', manual: 'On the site', queued: 'Being drafted', submitted: 'Submitted',
                  interview: 'Interview', offer: 'Offer', rejected: 'Rejected' };
   return { rows: rows.filter((r) => want[r.status]).map((r) => ({
     job_id: r.job_id, company: r.company, title: r.title, url: r.url, status: r.status, label: want[r.status] })) };
