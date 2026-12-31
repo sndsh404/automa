@@ -298,3 +298,18 @@ def test_audit_detects_reverted_fill(page):
     form(page, '<input oninput="this.value=\'\'">')
     fill(page, "Test")
     assert send(page, "audit")["issues"][0]["kind"] == "failed"
+
+
+def test_guide_wraps_and_clears_without_changing_answers(page):
+    form(page, """<label>School<input required id=a></label>
+        <label>Citizenship<input required id=b></label><input id=c value="Keep">""")
+    assert send(page, "guide", index=-1)["index"] == 1
+    assert page.locator("[data-automa-current]").get_attribute("id") == "b"
+    assert page.locator("#b").get_attribute("data-automa-help") == "consent"
+    page.fill("#b", "Reviewed")
+    assert send(page, "guide", index=1)["index"] == 0
+    assert page.locator("[data-automa-current]").get_attribute("id") == "a"
+    page.fill("#a", "School")
+    assert not send(page, "guide")["issues"]
+    assert not page.locator("[data-automa-help]").count()
+    assert page.input_value("#c") == "Keep"

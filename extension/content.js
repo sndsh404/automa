@@ -9,11 +9,15 @@
   const txt = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const labelFor = (el) => {
     if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l && txt(l.innerText)) return l.innerText; }
+    const wrapping = el.closest('label');
+    if (wrapping && txt(wrapping.innerText)) return wrapping.innerText;
     const al = el.getAttribute('aria-label'); if (al) return al;
     const lb = el.getAttribute('aria-labelledby');
     if (lb) { const t = lb.split(' ').map((i) => (document.getElementById(i) || {}).innerText || '').join(' '); if (txt(t)) return t; }
     for (let node = el, i = 0; i < 4 && node.parentElement; i++, node = node.parentElement) {
       for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.matches('input,select,textarea') || sib.querySelector('input,select,textarea') ||
+            (sib.htmlFor && sib.htmlFor !== el.id)) break;
         if (sib.matches('label, legend') && sib.innerText.trim()) return sib.innerText;
       }
     }
@@ -680,8 +684,40 @@
     return { total, complete, issues };
   };
 
+  // Outline without clicking, focusing, or changing an answer.
+  const guide = index => {
+    const report = audit();
+    let style = document.getElementById('automa-guide-style');
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'automa-guide-style';
+      style.textContent = '[data-automa-help]{outline:2px solid #e5484d!important;outline-offset:2px!important}' +
+        '[data-automa-help="consent"]{outline-color:#f59e0b!important}' +
+        '[data-automa-current]{box-shadow:0 0 0 6px #3984ff55!important}';
+      document.head.append(style);
+    }
+    document.querySelectorAll('[data-automa-help]').forEach(el => {
+      delete el.dataset.automaHelp; delete el.dataset.automaCurrent;
+    });
+    const count = report.issues.length;
+    report.index = count ? ((index % count) + count) % count : 0;
+    report.issues.forEach((issue, i) => {
+      const el = document.querySelector('[data-automa="' + CSS.escape(issue.ref) + '"]');
+      if (!el) return;
+      const target = vis(el) ? el : el.labels?.[0] || el.parentElement;
+      if (!target) return;
+      target.dataset.automaHelp = issue.kind;
+      if (i === report.index) {
+        target.dataset.automaCurrent = 'true';
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    });
+    return report;
+  };
+
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (m.cmd === 'scan') { (isWD ? loadOptions() : Promise.resolve()).catch(() => {}).then(() => reply({ fields: scan(), url: location.href })); return true; }
+    else if (m.cmd === 'guide') reply(guide(m.index || 0));
     else if (m.cmd === 'audit') reply(audit());
     else if (m.cmd === 'fill') {
       for (const el of document.querySelectorAll('[data-automa]')) {

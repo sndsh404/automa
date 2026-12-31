@@ -2,7 +2,8 @@ import { ComponentRef, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent, WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
-import { api, authHeader, serverUrl } from '../api';
+import { issueAction } from '../actions';
+import { api, authHeader, serverUrl, type StepReport } from '../api';
 import { c } from '../theme';
 
 export type BrowseTarget = { url: string; jobId?: string; company?: string; role?: string };
@@ -53,6 +54,7 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
   const [page, setPage] = useState({ url: target.url, title: '', canBack: false });
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState(target.jobId ? 'Log in if asked, open the application form, then tap Fill.' : 'Open a job, then tap "Add job".');
+  const [guide, setGuide] = useState<(StepReport & { index: number }) | null>(null);
   const [frameUrl, setFrameUrl] = useState('');
 
   useEffect(() => {
@@ -110,6 +112,27 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
     }
   };
 
+  const recheck = async (index = 0) => {
+    const r = await ext({ cmd: 'guide', index }, 6000);
+    if (!Array.isArray(r?.issues)) throw new Error('Cannot inspect this page. Review it manually.');
+    const report = { total: r.total, complete: r.complete,
+      issues: r.issues.map(({ kind, label }: { kind: string; label: string }) => ({ kind, label })) };
+    setGuide({ ...report, index: r.index });
+    if (target.jobId && (report.total || report.issues.length)) {
+      await api.assistance(target.jobId, 'current', report);
+    }
+    return report;
+  };
+  const jump = (index: number) => {
+    if (busy) return;
+    setBusy('check');
+    recheck(index).then(r => {
+      setBusy('');
+      setMsg(r.issues.length ? 'Review the highlighted items.' : r.total ?
+        'No issues detected on this page. Check the site before submitting.' : 'No fields detected. Review the site manually.');
+    }).catch(fail);
+  };
+
   // Same steps as the extension's Fill: Workday's resume sections first (jobs, education, languages,
   // websites), then every field from your saved answers, then a draft button under each essay box.
   const fillPage = async () => {
@@ -127,11 +150,13 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
       if (!page?.fields?.length) {
         const f = await frameSrc();
         setFrameUrl(f);
+        await recheck();
         throw new Error(f ? 'The form is inside a box on this page. Tap "Open form".' : 'No form fields on this page yet. Open the application form, then Fill again.');
       }
       const r = await api.autofillResolve({ job_id: target.jobId ?? '', company: target.company ?? '', fields: page.fields });
       const done = await ext({ cmd: 'fill', values: r.values, kinds: r.kinds ?? {} }, 240000);
       await ext({ cmd: 'essayButtons' }).catch(() => null);
+      await recheck();
       parts.unshift(`Filled ${done?.filled ?? 0}.${done?.blank ? ` ${done.blank} need you (yellow).` : ''}`);
       if (r.warning) parts.unshift(`⚠ ${r.warning}`);
       parts.push("Check, then tap the site's Next/Submit.");
@@ -191,6 +216,7 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
         source={{ uri: target.url }}
         userAgent={UA}
         onMessage={onMessage}
+        onLoadStart={() => setGuide(null)}
         onNavigationStateChange={(n: WebViewNavigation) => setPage({ url: n.url, title: n.title, canBack: n.canGoBack })}
         sharedCookiesEnabled
         thirdPartyCookiesEnabled
@@ -200,7 +226,19 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
         style={{ backgroundColor: '#fff' }}
       />
       <View style={s.bar}>
-        <Text style={s.msg}>{busy ? 'Working…' : msg}</Text>
+        {guide && guide.issues[guide.index] && (
+          <Text style={s.title} numberOfLines={3}>
+            {guide.index + 1}/{guide.issues.length} | {issueAction[guide.issues[guide.index].kind] ?? 'Review'} - {guide.issues[guide.index].label}
+          </Text>
+        )}
+        <View style={s.row}>
+          {guide && guide.issues.length > 1 && <>
+            <Btn label="Previous" onPress={() => jump(guide.index - 1)} />
+            <Btn label="Next issue" onPress={() => jump(guide.index + 1)} />
+          </>}
+          <Btn label="Recheck" onPress={() => jump(0)} />
+        </View>
+        <Text style={s.msg} numberOfLines={3}>{busy ? 'Working…' : msg}</Text>
         <View style={s.row}>
           {!!frameUrl && <Btn label="Open form" onPress={() => { setFrameUrl(''); web.current?.injectJavaScript(`location.href = ${JSON.stringify(frameUrl)};\ntrue;`); }} />}
           <Btn label="Fill" primary onPress={fillPage} />
