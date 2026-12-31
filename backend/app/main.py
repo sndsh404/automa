@@ -659,6 +659,13 @@ def approve(job_id: str, ap: Approval, bg: BackgroundTasks):
     if not draft.get("fields"):
         raise HTTPException(422, "This draft is empty (the form didn't load). Use Finish in app browser instead.")
     by_key = {f["fkey"]: f for f in draft.get("fields", [])}
+    for key, field in by_key.items():
+        value = ap.values.get(key, "")
+        if value and (field.get("essay") or field.get("route") == "essay" or field["kind"] == "textarea"):
+            limits = essay_flow.limits_of(field)
+            if not essay_flow.fits(value, limits) or (limits.get("chars") and
+                    len(value.encode("utf-16-le")) // 2 > limits["chars"]):
+                raise HTTPException(422, f'Shorten this answer to fit the form and review again: {field["label"][:80]}')
     missing = [f["label"][:80] for f in by_key.values()
                if f["required"] and f["kind"] != "file" and not ap.values.get(f["fkey"], "").strip()]
     broken = [f["label"][:80] for f in by_key.values()  # the site rejected this value and you didn't change it

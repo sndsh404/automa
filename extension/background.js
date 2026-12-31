@@ -73,11 +73,16 @@ async function resume(tabId) {
   if (!res) res = await api('/resume/master');
   const name = res.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/)?.[1] || 'Resume.pdf';
   const b64 = toBase64(await res.arrayBuffer());
+  const targets = [];
   for (const f of await frames(tabId)) {
-    const r = await send(tabId, f.frameId, { cmd: 'attach', b64, name });
-    if (r?.ok) return { msg: `Attached ${tailored ? 'your tailored resume' : 'your master resume'} (${name}). Check the file name on the page.` };
+    const info = await send(tabId, f.frameId, { cmd: 'resumeTargets' });
+    if (info?.count > 1) return { msg: 'Multiple resume fields. Attach your resume manually.' };
+    if (info?.count === 1) targets.push(f.frameId);
   }
-  return { msg: 'No upload box on this page yet. Open the upload step, then try again.' };
+  if (targets.length !== 1) return { msg: 'Could not identify one resume field. Attach your resume manually.' };
+  const r = await send(tabId, targets[0], { cmd: 'attach', b64, name });
+  if (r?.ok) return { msg: `Attached ${tailored ? 'your tailored resume' : 'your master resume'} (${name}). Check the file name on the page.` };
+  return { msg: r?.error || 'Check the resume field and attach manually.' };
 }
 
 async function save(tabId) {
@@ -150,9 +155,7 @@ async function swipe(tabId, m) {
     : 'Applying: Automa is tailoring your resume and drafting answers. It shows up under Review when ready.' };
 }
 
-// Workday, any step. On "My Experience": replace the scrambled jobs with your resume's (with role
-// descriptions), then education, languages and websites. Then every step: the normal Fill, which now
-// also answers Workday's dropdowns and search lists (source, phone type, yes/no questions, disclosures).
+// Fill empty Workday sections, then run the ordinary blank-field pass.
 async function workday(tabId) {
   const history = await (await api('/profile/history')).json();
   let sect = null;
@@ -188,7 +191,9 @@ async function essays(tabId) {
       seen++;
       try {
         const d = await draftEssay(tabId, { question: it.label, word_limit: it.words, page: r.page });
-        await send(tabId, f.frameId, { cmd: 'setEssay', id: it.id, text: d.draft }); done++;
+        const result = await send(tabId, f.frameId, { cmd: 'setEssay', id: it.id, text: d.draft });
+        if (!result?.ok) throw new Error('Field changed or draft exceeded its limit. Review manually.');
+        done++;
       } catch (e) { failed++; lastErr = e.message; }
     }
   }

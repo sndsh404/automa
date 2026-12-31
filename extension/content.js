@@ -37,6 +37,16 @@
     }
     return '';
   };
+  // A user can also deliberately clear a selection or uncheck the last option.
+  const edited = new WeakSet();
+  for (const type of ['input', 'change', 'click']) document.addEventListener(type, e => {
+    if (e.isTrusted && e.target instanceof Element) {
+      const field = type === 'click' ? e.target.closest('button') : e.target;
+      if (field) edited.add(field);
+    }
+  }, true);
+  const selected = el => [...el.selectedOptions].some(o => !o.disabled && (
+    o.value !== '' || (o.text.trim() && !/^(select|choose|please select|--)/i.test(o.text.trim()))));
   let n = 0;
   const optLabel =(g) => txt((g.id && (document.querySelector('label[for="' + CSS.escape(g.id) + '"]') || {}).innerText) || (g.closest('label') || {}).innerText || g.value);
 
@@ -53,7 +63,7 @@
         label: txt(labelFor(el)), role: el.getAttribute('role') || '', value: el.value || '', options: [] };
       if (el.tagName === 'SELECT') {
         f.options = [...el.options].map((o) => txt(o.text)).filter((t) => t && !/^select/i.test(t));
-        f.value = el.selectedIndex > 0 ? txt(el.options[el.selectedIndex].text) : '';
+        f.value = selected(el) ? txt(el.options[el.selectedIndex].text) : '';
       }
       if (el.getAttribute('data-automation-id') === 'searchBox') { // Workday type-to-search list (school, country code, source)
         f.role = 'combobox'; f.wd = 'prompt'; f.label = wdQuestion(el); f.value = promptChosen(el);
@@ -123,7 +133,7 @@
   const isCombo = (el, f) => f.role === 'combobox' || !!el.getAttribute('aria-autocomplete');
   const chosen = (el) => {
     const box = el.closest('[class*="control"]');
-    const sv = box && box.querySelector('[class*="singleValue"], [class*="single-value"]');
+    const sv = box && box.querySelector('[class*="singleValue"], [class*="single-value"], [class*="multiValue"], [class*="multi-value"]');
     return sv ? txt(sv.innerText) : '';
   };
   const tap = (node) => { // a scripted focus() doesn't open react-select; a full tap sequence does
@@ -185,7 +195,7 @@
   const optText = (o) => txt((o.innerText || '').split('\n')[0]);
   const loadOptions = async () => { // a Workday list's options only exist while it is open
     for (const b of wdButtons()) {
-      if (b.dataset.automaOpts) continue;
+      if (b.dataset.automaOpts || wdValue(b) || edited.has(b)) continue;
       const opts = (await openList(b)).map(optText).filter((t) => t && !/^select one$/i.test(t));
       b.dataset.automaOpts = JSON.stringify(opts);
       await closePopup(b);
@@ -218,15 +228,21 @@
   const fill = async (values, kinds) => {
     let filled = 0, blank = 0;
     const later = [];
+    const history = isWD ? workPanels() : [];
     for (const f of scan()) {
       const el = document.querySelector('[data-automa="' + f.ref + '"]');
       const v = values[f.ref];
-      if (!el || f.type === 'file') continue;
+      if (!el || f.type === 'file' || !el.isConnected || el.disabled || el.readOnly || edited.has(el)) continue;
+      // The generic pass must never mix profile answers into Workday employment rows.
+      if (history.some(p => p.contains(el))) continue;
+      if (el.tagName === 'SELECT' && selected(el)) continue;
       if ((isCombo(el, f) && el.tagName === 'INPUT') || f.wd) { later.push([f, el, v]); continue; } // one list open at a time
       if (!v) { if (!f.value) { blank++; mark(el, '#F5B342'); } continue; }
       try {
         if (f.type === 'radio' || f.type === 'checkbox') {
           const opts = [...document.querySelectorAll('[data-automa-opt="' + f.ref + '"]')];
+          if (opts.some(o => edited.has(o) || o.checked || o.defaultChecked || o.getAttribute('aria-pressed') === 'true' ||
+              o.getAttribute('aria-checked') === 'true' || o.disabled)) continue;
           const i = f.options.findIndex((o) => o.toLowerCase() === v.toLowerCase());
           if (i < 0) throw new Error('no option');
           if (!opts[i].checked && opts[i].getAttribute('aria-pressed') !== 'true') opts[i].click();
@@ -235,12 +251,13 @@
           if (!o) throw new Error('no option');
           setValue(el, o.value);
         } else if (!el.value) {
-          setValue(el, v);
+          if (!writeAnswer(el, v)) throw new Error('Answer needs review');
         } else continue; // never overwrite what's already there
         filled++; mark(el, '#3DDC97');
       } catch (e) { blank++; mark(el, '#F5B342'); }
     }
     for (const [f, el, v] of later) {
+      if (!el.isConnected || edited.has(el) || (el.tagName === 'INPUT' && el.value)) continue;
       if (f.wd === 'list' ? wdValue(el) : f.wd === 'prompt' ? promptChosen(el) : chosen(el)) continue; // never overwrite
       let ok = false;
       const kind = (kinds || {})[f.ref];
@@ -253,10 +270,23 @@
     return { filled, blank };
   };
 
+  const resumeCandidates = () => {
+    return [...document.querySelectorAll('input[type=file]')].filter(i => {
+      // Do not infer a document type from a nearby field's label or the order of uploads.
+      const linked = (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent);
+      const id = [...i.labels].map(l => l.textContent).concat(linked, i.getAttribute('aria-label'), i.name, i.id,
+        i.getAttribute('data-automation-id')).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+      return /\b(resume|cv|curriculum vitae)\b/i.test(id) &&
+        !/cover\s*letter|transcript|portfolio|additional|other\s*doc|supporting|reference|certificate|writing\s*sample/i.test(id);
+    });
+  };
   const attach = (b64, name) => {
-    const inputs = [...document.querySelectorAll('input[type=file]')];
-    const input = inputs.find((i) => /resume|cv/i.test(labelFor(i) + ' ' + i.name + ' ' + i.id)) || inputs[0];
-    if (!input) return { ok: false };
+    const candidates = resumeCandidates();
+    const input = candidates[0];
+    if (candidates.length !== 1 || input.matches(':disabled') || input.files.length || edited.has(input) ||
+        (input.accept && !input.accept.split(',').some(x => ['.pdf', 'application/pdf', 'application/*', '*/*'].includes(x.trim().toLowerCase()))))
+      return { ok: false, error: 'Choose an empty resume or CV field manually. No file was attached.' };
     const bin = atob(b64); const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const dt = new DataTransfer();
@@ -267,10 +297,7 @@
     return { ok: true };
   };
 
-  // ---------- Workday "My Experience": rewrite the entries from your resume ----------
-  // Workday's resume parser scrambles jobs (wrong companies, split entries). This replaces every Work
-  // Experience entry with your resume's, in order (adding or deleting entries to match), then fills
-  // education, languages and websites.
+  // Workday: only populate empty work history. Row order is not a reliable job identifier.
   const wdText = (n) => txt(n && (n.innerText || n.textContent));
   const wdLabelled = (scope, rx) => { // the field whose label matches, inside this entry only
     for (const l of scope.querySelectorAll('label, legend, [data-automation-id="formLabel"]')) {
@@ -314,6 +341,7 @@
     if (!box) { report.miss.push(what); return; }
     const month = box.querySelector('[data-automation-id="dateSectionMonth-input"], input[aria-label*="Month" i]');
     const year = box.querySelector('[data-automation-id="dateSectionYear-input"], input[aria-label*="Year" i]');
+    if ([month, year].some(el => el && (el.value || edited.has(el)))) return;
     let ok = true;
     if (month && d.month) { await keyType(month, String(d.month)); ok = ok && +month.value === d.month; }
     if (year) { await keyType(year, String(d.year)); ok = ok && +year.value === d.year; }
@@ -322,6 +350,7 @@
   };
   const setText = (el, v, report, what) => {
     if (!el) { report.miss.push(what); return; }
+    if (el.value || edited.has(el)) return;
     setValue(el, v); mark(el, '#3DDC97'); report.done.push(what);
   };
   const isTitle = (e) => e.getAttribute('data-automation-id') === 'jobTitle' || /^job title/i.test(txt(labelFor(e)).replace(/[*✱]/g, ''));
@@ -386,6 +415,7 @@
   const put = async (el, v, report, what, kind) => { // any Workday field: text, list button, search prompt
     if (!v) return;
     if (!el) { report.miss.push(what); return; }
+    if (edited.has(el) || (el.tagName !== 'BUTTON' && el.value)) return;
     let ok;
     if (el.tagName === 'BUTTON') { ok = !!wdValue(el) || await pickList(el, v, kind); await closePopup(el); }
     else if (el.getAttribute('data-automation-id') === 'searchBox') { ok = !!promptChosen(el) || await pickPrompt(el, v, kind); await closePopup(el); }
@@ -404,28 +434,31 @@
     const report = { done: [], miss: [] };
     const jobs = h.experience || [];
     let panels = workPanels();
-    while (panels.length > jobs.length) { // delete extras from the bottom
-      const del = btnIn(panels[panels.length - 1], /^delete$|delete/i);
-      if (!del) break;
-      tap(del); del.click(); await sleep(900);
-      const next = workPanels(); if (next.length === panels.length) break; panels = next;
-    }
-    for (let guard = 0; panels.length < jobs.length && guard < 6; guard++) {
-      const add = addWorkButton(); if (!add) break;
-      add.click(); await sleep(1100); panels = workPanels();
-    }
-    if (panels.length !== jobs.length) report.miss.push(`entry count (page has ${panels.length}, resume has ${jobs.length})`);
-    for (let i = 0; i < Math.min(panels.length, jobs.length); i++) {
-      const p = panels[i], j = jobs[i], tag = `job ${i + 1}`;
-      setText(wdField(p, ['jobTitle'], /^job title/i), j.title, report, `${tag} title`);
-      setText(wdField(p, ['company'], /^company/i), j.company, report, `${tag} company`);
-      const loc = wdField(p, ['location'], /^location/i); if (loc && j.location) setText(loc, j.location, report, `${tag} location`);
-      const cur = wdField(p, ['currentlyWorkHere'], /currently work here/i);
-      if (cur && cur.type === 'checkbox' && cur.checked !== !!j.current) { cur.click(); await sleep(300); }
-      await setDate(p, /^from/i, ['formField-startDate'], j.start, report, `${tag} from`);
-      if (!j.current) await setDate(p, /^to\b/i, ['formField-endDate'], j.end, report, `${tag} to`);
-      const desc = (j.description || (j.bullets || []).map((b) => '• ' + b).join('\n')).slice(0, 2000);
-      if (desc) setText(wdField(p, ['description'], /role description|description/i), desc, report, `${tag} description`);
+    const occupied = p => [...p.querySelectorAll('input, textarea, select, [aria-pressed=true], [aria-checked=true]')]
+      .some(el => edited.has(el) || (el.matches('[type=checkbox], [type=radio]') ? el.checked :
+        el.tagName === 'SELECT' ? selected(el) : el.matches('[aria-pressed=true], [aria-checked=true]') || !!el.value));
+    // Do not add duplicates to a partly completed history or match entries by index.
+    if (panels.some(occupied)) {
+      if (jobs.length) report.miss.push('existing work history left unchanged');
+    } else {
+      for (let guard = 0; panels.length < jobs.length && guard < 6; guard++) {
+        const add = addWorkButton(); if (!add) break;
+        add.click(); await sleep(1100); panels = workPanels();
+      }
+      if (panels.length !== jobs.length) report.miss.push(`entry count (page has ${panels.length}, resume has ${jobs.length})`);
+      for (let i = 0; i < Math.min(panels.length, jobs.length); i++) {
+        const p = panels[i], j = jobs[i], tag = `job ${i + 1}`;
+        if (occupied(p)) continue;
+        setText(wdField(p, ['jobTitle'], /^job title/i), j.title, report, `${tag} title`);
+        setText(wdField(p, ['company'], /^company/i), j.company, report, `${tag} company`);
+        const loc = wdField(p, ['location'], /^location/i); if (loc && j.location) setText(loc, j.location, report, `${tag} location`);
+        const cur = wdField(p, ['currentlyWorkHere'], /currently work here/i);
+        if (cur && cur.type === 'checkbox' && j.current && !cur.checked && !edited.has(cur)) { cur.click(); await sleep(300); }
+        await setDate(p, /^from/i, ['formField-startDate'], j.start, report, `${tag} from`);
+        if (!j.current) await setDate(p, /^to\b/i, ['formField-endDate'], j.end, report, `${tag} to`);
+        const desc = (j.description || (j.bullets || []).map((b) => '• ' + b).join('\n')).slice(0, 2000);
+        if (desc) setText(wdField(p, ['description'], /role description|description/i), desc, report, `${tag} description`);
+      }
     }
     // Education: school, degree, field of study, GPA and years (Workday often parses the end year as the start year)
     const ed = (h.education || [])[0];
@@ -453,9 +486,9 @@
         const r = rows[i], L = langs[i];
         await put(firstIn(r, LANG), L.language, report, L.language, 'language');
         const fl = firstIn(r, /fluent/i);
-        if (fl && fl.type === 'checkbox' && !!L.fluent !== fl.checked) { tap(fl); await sleep(300); }
+        if (fl && fl.type === 'checkbox' && L.fluent && !fl.checked && !edited.has(fl)) { tap(fl); await sleep(300); }
         for (const p of fieldsIn(r, /^(comprehension|overall|reading|speaking|writing|proficiency|level)/i)) {
-          if (p.tagName !== 'BUTTON' || wdValue(p)) continue;
+          if (p.tagName !== 'BUTTON' || edited.has(p) || wdValue(p)) continue;
           const o = bestLevel(await openList(p), L.level);
           if (o) { tap(o); await sleep(400); }
           await closePopup(p);
@@ -489,7 +522,27 @@
     const chars = el.maxLength > 0 ? el.maxLength : ch ? +ch[1] : 0;
     return { words: w ? +w[1] : chars ? Math.max(30, Math.floor(chars / 6.5)) : 150, chars };
   };
-  const putEssay = (el, text) => { const { chars } = limits(el, essayLabel(el)); setValue(el, chars ? text.slice(0, chars) : text); mark(el, '#3DDC97'); };
+  const writeAnswer = (el, text) => {
+    const value = el.tagName === 'TEXTAREA' ? text.replace(/\r\n?/g, '\n') : text.replace(/\s*[\r\n]+\s*/g, ' ');
+    const label = essayLabel(el);
+    const cap = label.match(/\b(?:max(?:imum)?(?: of)?\s*)?([\d,]+)\s*char(?:acter)?s?\b/i);
+    const tooLong = cap && !/(minimum|at least|min\.?)\s*$/i.test(label.slice(0, cap.index)) &&
+      value.length > Number(cap[1].replace(/,/g, ''));
+    if (tooLong || (el.maxLength >= 0 && value.length > el.maxLength)) return false;
+    const before = el.value;
+    setValue(el, value);
+    if (el.value === value) return true;
+    setValue(el, before);
+    return false;
+  };
+  const putEssay = (el, text) => {
+    if (!el || !el.isConnected || !text || el.disabled || el.readOnly || !writeAnswer(el, text)) {
+      if (el) mark(el, '#F5B342');
+      return false;
+    }
+    mark(el, '#3DDC97');
+    return true;
+  };
   const BTN = '✎ Draft from my stories';
   const essayButtons = () => {
     let n = 0;
@@ -502,6 +555,7 @@
       b.addEventListener('click', async (e) => {
         e.preventDefault(); e.stopPropagation();
         if (el.value.trim() && !confirm('Replace what is in this box with a new draft?')) return;
+        const before = el.value;
         b.disabled = true; b.textContent = 'Drafting…';
         const label = essayLabel(el);
         const r = await Promise.race([ // never stuck on "Drafting…": the laptop or the extension may not answer
@@ -510,7 +564,7 @@
         ]).catch((er) => ({ error: /context invalidated/i.test(er.message) ? 'Automa was reloaded: refresh this page' : er.message }));
         b.disabled = false;
         if (!r || r.error || !r.draft) { b.textContent = '⚠ ' + ((r && r.error) || 'No draft') + ' · try again'; return; }
-        b.textContent = BTN; putEssay(el, r.draft);
+        b.textContent = el.value === before && putEssay(el, r.draft) ? BTN : 'Check field changes or shorten the draft. Try again.';
       });
       el.insertAdjacentElement('afterend', b);
     }
@@ -527,6 +581,7 @@
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (m.cmd === 'scan') { (isWD ? loadOptions() : Promise.resolve()).catch(() => {}).then(() => reply({ fields: scan(), url: location.href })); return true; }
     else if (m.cmd === 'fill') { fill(m.values, m.kinds).then(reply); return true; }
+    else if (m.cmd === 'resumeTargets') reply({ count: resumeCandidates().length });
     else if (m.cmd === 'attach') reply(attach(m.b64, m.name));
     else if (m.cmd === 'job') reply(job());
     else if (m.cmd === 'closed') { // "No longer accepting applications" / LinkedIn's "Not currently accepting applications"
@@ -538,7 +593,7 @@
     }
     else if (m.cmd === 'essayButtons') reply({ n: essayButtons() });
     else if (m.cmd === 'essayList') reply({ items: essayList(), page: job() });
-    else if (m.cmd === 'setEssay') { const el = document.querySelector(`textarea[data-automa-essay="${m.id}"]`); if (el && !el.value.trim()) putEssay(el, m.text); reply({ ok: !!el }); }
+    else if (m.cmd === 'setEssay') { const el = document.querySelector(`textarea[data-automa-essay="${m.id}"]`); reply({ ok: !!el && !edited.has(el) && !el.value && putEssay(el, m.text) }); }
     else if (m.cmd === 'hasWorkday') reply({ ok: workPanels().length > 0 || !!addWorkButton() || !!sectionOf(/^(work experience|education|languages?|websites?)$/i) });
     else if (m.cmd === 'workday') { workday(m.history).then(reply, (e) => reply({ done: [], miss: ['error: ' + e.message] })); return true; }
   });

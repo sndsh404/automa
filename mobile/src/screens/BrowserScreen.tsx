@@ -166,7 +166,7 @@ export default function BrowserScreen({ target, onClose }: { target: BrowseTarge
       if (!res.ok) throw new Error('No resume PDF on the laptop yet');
       const name = res.headers.get('content-disposition')?.match(/filename="?([^";]+)/)?.[1] ?? 'resume.pdf';
       const r = await ext({ cmd: 'attach', b64: await blobToBase64(await res.blob()), name });
-      setBusy(''); setMsg(r?.ok ? 'Resume attached. Check the file name on the page.' : 'No upload box on this page yet. Open the upload step, then tap Resume again.');
+      setBusy(''); setMsg(r?.ok ? 'Resume attached. Check the file name on the page.' : (r?.error || 'Check the resume field and attach manually.'));
     } catch (e) { fail(e as Error); }
   };
 

@@ -322,6 +322,16 @@ def test_edits_survive_leaving_and_stop_once_approved():
     assert stored()["edits"]["values"] == {Q: "Mine"}
 
 
+@pytest.mark.parametrize("answer", ["abcdef", "abcd😀"])
+def test_over_limit_approval_keeps_the_full_draft(answer):
+    add(field(value=answer, limits={"chars": 5, "words": 0}, essay={"status": "ready", "draft": answer}))
+    with pytest.raises(HTTPException) as error:
+        approve({Q: answer}, {Q: answer})
+    assert error.value.status_code == 422
+    assert stored()["fields"][0]["value"] == answer
+    assert "approved" not in stored()
+
+
 def test_unapproved_essay_stays_off_the_live_form():
     add(field(value=TEXT, essay={"status": "ready", "draft": TEXT}))
     page = main.PageFields(job_id="t:1", fields=[main.PageField(ref="1", label=Q, tag="textarea")])

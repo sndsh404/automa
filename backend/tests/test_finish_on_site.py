@@ -6,10 +6,12 @@ from app import applier
 def test_submit_challenge_keeps_exact_job_for_manual_completion(monkeypatch):
     job = {"id": "example:42", "company": "Example", "title": "Backend Intern"}
     browser, page = MagicMock(), MagicMock()
+    page.locator.return_value.count.return_value = 1
+    page.locator.return_value.input_value.return_value = "Test"
     page.inner_text.return_value = "Check the form"
     page.locator.return_value.first.count.return_value = 1
     monkeypatch.setattr(applier, "sync_playwright", MagicMock())
-    monkeypatch.setattr(applier, "_open_form", lambda *_: (browser, page, [{"kind": "text", "fkey": "name"}]))
+    monkeypatch.setattr(applier, "_open_form", lambda *_: (browser, page, [{"kind": "text", "fkey": "name", "ref": "1", "label": "Name"}]))
     monkeypatch.setattr(applier, "_fill", MagicMock())
     monkeypatch.setattr(applier, "_captcha", MagicMock(side_effect=[False, True, True]))
     inbox, status, send = MagicMock(), MagicMock(), MagicMock()

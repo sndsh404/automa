@@ -85,12 +85,16 @@ FIELDS_JS = """
                 required: el.required || el.getAttribute('aria-required') === 'true' || /\\*\\s*$/.test(labelFor(el) || ''),
                 role: el.getAttribute('role') || '', value: el.value || '', maxlen: el.maxLength > 0 ? el.maxLength : 0 };
     f.help = helpFor(el, f.label);
+    if (el.tagName === 'SELECT' && el.selectedIndex >= 0 && !el.value &&
+        !/^(select|choose|please select|--)/i.test(el.options[el.selectedIndex].text.trim()))
+      f.value = el.options[el.selectedIndex].text.trim();
     if (el.tagName === 'SELECT') f.options = [...el.options].map(o => o.text.trim()).filter(t => t && !/^select/i.test(t));
     if (type === 'radio' || type === 'checkbox') {
       if (seenRadio.has(el.name) && el.name) continue;
       seenRadio.add(el.name);
       const group = el.name ? [...document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`)] : [el];
       f.options = group.map(g => { g.setAttribute('data-automa-opt', String(n)); return (document.querySelector(`label[for="${CSS.escape(g.id)}"]`)?.innerText || g.value || '').trim(); });
+      f.value = f.options[group.findIndex(g => g.checked)] || '';
       const fs = el.closest('fieldset');
       if (fs && fs.querySelector('legend')) f.label = fs.querySelector('legend').innerText.trim();
       else if (!f.label || f.options.some(o => o && f.label.startsWith(o))) f.label = groupLabel(group) || f.label;
@@ -260,6 +264,27 @@ def _kind(f: dict) -> str:
     return "text"
 
 
+# Recheck the live DOM before upload. A rerender can move or replace a file input.
+RESUME_REF_JS = r"""
+() => {
+    const candidates = [...document.querySelectorAll('input[type=file]')].filter(i => {
+      // Do not infer a document type from a nearby field's label or the order of uploads.
+      const linked = (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent);
+      const id = [...i.labels].map(l => l.textContent).concat(linked, i.getAttribute('aria-label'), i.name, i.id,
+        i.getAttribute('data-automation-id')).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+      return /\b(resume|cv|curriculum vitae)\b/i.test(id) &&
+        !/cover\s*letter|transcript|portfolio|additional|other\s*doc|supporting|reference|certificate|writing\s*sample/i.test(id);
+    });
+    const input = candidates[0];
+    if (candidates.length !== 1 || input.matches(':disabled') || input.files.length ||
+        (input.accept && !input.accept.split(',').some(x => ['.pdf', 'application/pdf', 'application/*', '*/*'].includes(x.trim().toLowerCase()))))
+      return null;
+    return input.dataset.automa || null;
+}
+"""
+
+
 def _open_form(pw, job: dict):
     ats = ats_of(job["url"])
     browser = pw.chromium.launch(headless=True)
@@ -282,6 +307,10 @@ def _open_form(pw, job: dict):
             if attempt == 0:
                 page.reload(wait_until="networkidle", timeout=45000)
     fields = page.evaluate(FIELDS_JS)
+    resume_ref = page.evaluate(RESUME_REF_JS)
+    for field in fields:
+        if field["type"] == "file":
+            field["resume_target"] = field["ref"] == resume_ref
     seen: dict = {}
     for f in fields:
         if f["role"] == "combobox" and not f.get("options"):
@@ -332,9 +361,14 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
     """Put one value into one field. Returns the option actually picked when it differs. Raises on failure."""
     el = page.locator(f'[data-automa="{f["ref"]}"]')
     if f["kind"] == "file":
+        if value != "resume" or not f.get("resume_target") or page.evaluate(RESUME_REF_JS) != f["ref"]:
+            raise ValueError("Cannot identify one empty resume field. Attach it manually.")
         el.set_input_files(resume_path)
         page.wait_for_timeout(1500)
     elif f["kind"] == "choice":
+        group = page.locator(f'[data-automa-opt="{f["ref"]}"]')
+        if group.evaluate_all("els => els.some(e => e.checked || e.getAttribute('aria-pressed') === 'true')"):
+            raise ValueError("An answer is already selected. Review it on the site.")
         idx = f["options"].index(value)
         opt = page.locator(f'[data-automa-opt="{f["ref"]}"]').nth(idx)
         if opt.evaluate("e => e.tagName") == "BUTTON":
@@ -343,8 +377,13 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
         else:
             opt.check()
     elif f["tag"] == "select":
+        if f.get("value") or el.input_value():
+            raise ValueError("An answer is already selected. Review it on the site.")
         el.select_option(label=value)
     elif f["role"] == "combobox":
+        if el.input_value() or el.evaluate("""e => !!e.closest('[class*="control"]')?.querySelector(
+                '[class*="singleValue"], [class*="single-value"], [class*="multiValue"]')"""):
+            raise ValueError("An answer is already selected. Review it on the site.")
         el.click(timeout=8000)
         if f.get("options"):
             _click_option(page, el, value)
@@ -379,18 +418,25 @@ def _fill(page, f: dict, value: str, resume_path: str, key: str | None = None) -
                                                                        " and the form has no Other / Not listed option"))
             _click_option(page, el, pick)
             return pick
-    elif f["kind"] == "textarea":
-        el.fill(value)
-    else:  # an essay in a one-line box: the browser drops line breaks and would glue the words together
-        el.fill(re.sub(r"\s*\n\s*", " ", value))
+    else:
+        expected = _field_text(f, value)
+        if el.evaluate("(e, text) => e.maxLength >= 0 && text.length > e.maxLength", expected):
+            raise ValueError("Answer exceeds the field limit. Shorten it and review again.")
+        el.fill(expected)
+        if el.input_value() != expected:
+            raise ValueError("The site changed the answer. Review it before submitting.")
+
+
+def _field_text(f: dict, value: str) -> str:
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized if f["kind"] == "textarea" else re.sub(r"\s*\n\s*", " ", normalized)
 
 
 def _propose(f: dict, job: dict, precise: bool, two_majors: bool = False, allow_ai: bool = False) -> dict:
     """What the agent wants to put in a field, and where that answer came from."""
     label = f["label"]
     if f["kind"] == "file":
-        ident = f'{label} {f["id"]} {f["name"]}'
-        if re.search(r"resume|\bcv\b", ident, re.I):
+        if f.get("resume_target"):
             return {"value": "resume", "source": "resume"}
         return {"value": "", "source": "file"}
     opts = f.get("options") or []
@@ -524,7 +570,7 @@ def prepare_draft(job: dict, resume: dict) -> str:
         two_majors = "major2" in keys  # a second-major field: one major in each
         draft, blocked = [], []
         for f in sorted(fields, key=lambda x: x["kind"] == "file"):  # uploads last: some forms re-render
-            if f["value"] and f["kind"] not in ("choice", "file"):
+            if f["value"]:
                 continue  # pre-filled by the site
             item = {"fkey": f["fkey"], "label": f["label"] or "(unlabeled)", "kind": f["kind"],
                     "options": f.get("options") or [], "required": bool(f["required"]), "help": f.get("help", ""),
@@ -611,6 +657,17 @@ def submit_final(job: dict, values: dict, resume_path: str) -> str:
             except Exception as e:
                 page.keyboard.press("Escape")
                 problems.append(f'{f["label"]}: {e}'[:200])
+        current_keys = {f["fkey"] for f in fields}
+        if any(v and key not in current_keys for key, v in values.items()):
+            problems.append("An approved field is no longer on this form. Review the application again.")
+        # Later fills and file uploads can trigger a re-render that trims an earlier answer.
+        for f in fields:
+            v = values.get(f["fkey"])
+            if not v or f["kind"] not in ("textarea", "text") or f.get("role") == "combobox":
+                continue
+            element = page.locator(f'[data-automa="{f["ref"]}"]')
+            if element.count() != 1 or element.input_value() != _field_text(f, v):
+                problems.append(f'{f["label"]}: answer changed or is no longer present')
         if _captcha(page):
             problems.append("CAPTCHA on the page - open the link and finish this one on the site")
         if problems:

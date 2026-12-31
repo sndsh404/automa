@@ -22,10 +22,9 @@ It never presses Submit.
 
 After you edit the code, press the reload icon on the extension card.
 
-## Workday: "Fix Workday experience from resume"
+## Workday: Fill this Workday step
 
-On a Workday application's **My Experience** step, the popup shows an extra button. It replaces every
-Work Experience entry with the jobs on your master resume (title, company, location, dates, bullets),
-adding or deleting entries to match, and fixes GPA and education years. The data comes from
-`GET /profile/history`, which re-reads the master resume each time. Anything it couldn't set is listed
+Automa fills an empty employment section from your master resume. If any entry already contains data,
+it leaves the work history alone for you to review. It never deletes entries to match your resume.
+The data comes from `GET /profile/history`, which re-reads the master resume each time. Anything it couldn't set is listed
 in the popup; check the page before Save and Continue.
