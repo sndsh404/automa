@@ -281,3 +281,20 @@ def test_language_ratings_require_exact_evidence(page, language, level, question
     send(page, "workday", history={"languages": [{"language": "English", "level": level}]})
     fill(page, option)
     assert page.locator("#rating").inner_text() == expected
+
+
+def test_audit_reports_only_prompts_and_actual_blockers(page):
+    form(page, """<label>Transcript<input type=file required></label>
+        <label>School<select required><option value="">Select</option></select></label>
+        <input required disabled><input required hidden><input value="private@example.org" required>
+        <input required value="   "><input type=password><input autocomplete=one-time-code>""")
+    report = send(page, "audit")
+    assert report["complete"] == 1
+    assert [i["kind"] for i in report["issues"]] == ["documents", "selection", "missing", "login", "verification"]
+    assert "private@example.org" not in str(report)
+
+
+def test_audit_detects_reverted_fill(page):
+    form(page, '<input oninput="this.value=\'\'">')
+    fill(page, "Test")
+    assert send(page, "audit")["issues"][0]["kind"] == "failed"

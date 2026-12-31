@@ -639,9 +639,56 @@
     company: txt((document.querySelector('meta[property="og:site_name"]') || {}).content || ''),
     description: txt((document.querySelector('main') || document.body).innerText).slice(0, 20000) });
 
+  // Only references and prompts leave this audit. Never send typed values or filenames.
+  const attempted = new WeakSet();
+  const audit = () => {
+    const issues = [];
+    let total = 0, complete = 0;
+    const add = (el, kind, label) => {
+      if (!el.dataset.automa) el.dataset.automa = String(++n);
+      issues.push({ ref: el.dataset.automa, kind, label: txt(label).slice(0, 140) || 'Unlabelled field' });
+    };
+    for (const f of scan()) {
+      const el = document.querySelector('[data-automa="' + CSS.escape(f.ref) + '"]');
+      if (!el || el.matches(':disabled,[aria-disabled=true]') || el.closest('[hidden],[aria-hidden=true]') ||
+          (f.type !== 'file' && !vis(el)) || /one-time-code/.test(el.autocomplete || '')) continue;
+      const group = [...document.querySelectorAll('[data-automa-opt="' + CSS.escape(f.ref) + '"]')];
+      const required = el.required || el.closest('[aria-required=true]') || /\*\s*$/.test(f.label) ||
+        group.some(g => g.required && !g.disabled);
+      const choice = f.tag === 'select' || f.role === 'combobox' || group.length;
+      const invalid = el.getAttribute('aria-invalid') === 'true' || el.validity?.valid === false ||
+        group.some(g => g.validity?.valueMissing);
+      const present = f.type === 'file' ? !!el.files?.length : group.length ?
+        group.some(g => g.checked || g.getAttribute('aria-pressed') === 'true') :
+        !!txt(f.value) && !(choice && /^(select( one| an option)?|choose( one)?|--|please select)[. …]*$/i.test(txt(f.value)));
+      const sensitive = /sponsor|work authori[sz]|authorized to work|citizenship/i.test(f.label);
+      if (!required && !invalid && !present && !attempted.has(el) && !sensitive) continue;
+      total++;
+      if (present && !invalid && (!sensitive || edited.has(el))) { complete++; continue; }
+      add(el, f.type === 'file' ? 'documents' : sensitive ? 'consent' :
+        attempted.has(el) || (invalid && present) ? 'failed' : choice ? 'selection' : 'missing', f.label);
+    }
+    for (const [selector, kind, label] of [
+      ['input[type=password]', 'login', 'Sign in on the site'],
+      ['input[autocomplete=one-time-code]', 'verification', 'Enter the verification code'],
+      ['iframe[src*="captcha" i],iframe[src*="challenges.cloudflare.com"]', 'captcha', 'Check site verification'],
+      ['iframe[src*="greenhouse.io"],iframe[src*="lever.co"],iframe[src*="ashbyhq"],iframe[src*="icims"],iframe[src*="myworkdayjobs"]', 'embedded', 'Open the embedded application'],
+    ]) {
+      const el = [...document.querySelectorAll(selector)].find(vis);
+      if (el) add(el, kind, label);
+    }
+    return { total, complete, issues };
+  };
+
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (m.cmd === 'scan') { (isWD ? loadOptions() : Promise.resolve()).catch(() => {}).then(() => reply({ fields: scan(), url: location.href })); return true; }
-    else if (m.cmd === 'fill') { fill(m.values, m.kinds).then(reply); return true; }
+    else if (m.cmd === 'audit') reply(audit());
+    else if (m.cmd === 'fill') {
+      for (const el of document.querySelectorAll('[data-automa]')) {
+        if (txt(m.values[el.dataset.automa])) attempted.add(el);
+      }
+      fill(m.values, m.kinds).then(reply); return true;
+    }
     else if (m.cmd === 'resumeTargets') reply({ count: resumeCandidates().length });
     else if (m.cmd === 'attach') reply(attach(m.b64, m.name));
     else if (m.cmd === 'job') reply(job());
