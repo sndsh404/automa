@@ -7,6 +7,21 @@ const categories: Record<string, string> = {
   review: 'Review', manual: 'Manual',
 };
 
+export const issueAction: Record<string, string> = {
+  missing: 'Enter', documents: 'Upload', selection: 'Select', failed: 'Check value',
+  consent: 'Confirm', verification: 'Verify', login: 'Sign in', embedded: 'Open form',
+  captcha: 'Verify', manual: 'Review',
+};
+
+export function checklist(i: InboxItem) {
+  const steps = Object.values(i.payload?.steps ?? {});
+  return {
+    complete: steps.reduce((n, s) => n + s.complete, 0),
+    total: steps.reduce((n, s) => n + s.total, 0),
+    issues: steps.flatMap((s, index) => s.issues.map(issue => ({ ...issue, group: steps.length > 1 ? index + 1 : 0 }))),
+  };
+}
+
 export function reason(i: InboxItem): string {
   const code = i.payload?.finish_reason;
   if (code && Object.hasOwn(categories, code)) return code;
@@ -44,8 +59,9 @@ export function findTask(items: InboxItem[], target: Target) {
 
 // Resolve URLs only from the authenticated inbox, never from an incoming link.
 export function browserTarget(i: InboxItem) {
+  const live = Object.keys(i.payload?.steps ?? {}).some(k => k !== 'draft');
   if (i.kind !== 'manual_step' && !(i.kind === 'review_draft' &&
-    i.payload?.destination !== 'review' && ['captcha', 'verification', 'form'].includes(reason(i)))) return null;
+     (live || (i.payload?.destination !== 'review' && ['captcha', 'verification', 'form'].includes(reason(i)))))) return null;
   const url = i.payload?.url || i.url;
   return url && /^https?:\/\/[^/\s]+/i.test(url)
     ? { url, jobId: i.job_id, company: i.company, role: i.job_title } : null;

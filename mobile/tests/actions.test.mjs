@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { browserTarget, category, findTask, parseLink } from '../src/actions.ts';
+import { checklist, browserTarget, category, findTask, parseLink } from '../src/actions.ts';
 
 const first = { id: 11, job_id: 'ats:42/a&b', kind: 'review_draft', title: 'Fix before submit',
   company: 'Example', job_title: 'Intern', url: 'https://example.org/42', payload: { finish_reason: 'captcha' } };
@@ -34,4 +34,13 @@ test('drafts waiting for approval and follow-ups never launch a form', () => {
 test('legacy CAPTCHA cards and manual jobs reopen the stored application', () => {
   assert.equal(browserTarget({ ...first, payload: {}, body: 'The site showed a CAPTCHA on Submit' }).jobId, first.job_id);
   assert.equal(browserTarget({ ...first, kind: 'manual_step', payload: { finish_reason: 'login' } }).jobId, first.job_id);
+});
+
+test('live checklist opens the stored application and groups remaining issues', () => {
+  const step = { complete: 2, total: 3, issues: [{ kind: 'missing', label: 'School' }] };
+  const item = { ...first, payload: { destination: 'review', steps: { a: step, b: step } } };
+  assert.equal(browserTarget(item).url, first.url);
+  assert.equal(checklist(item).complete, 4);
+  assert.deepEqual(checklist(item).issues.map(i => i.group), [1, 2]);
+  assert.equal(browserTarget({ ...first, payload: { destination: 'review', steps: { draft: step } } }), null);
 });

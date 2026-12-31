@@ -530,6 +530,9 @@ def report_assistance(report: assistance.Report):
         result = assistance.update(report)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if result and result["alert"]:
+        notify.send(f'Action needed - {result["company"]}', f'{result["title"]} - {result["count"]} items to review',
+                    {"tab": "inbox", "job_id": report.job_id, "item_id": str(result["item"])})
     return {"item": result["item"] if result else None}
 
 

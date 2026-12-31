@@ -55,7 +55,8 @@ def update(report: Report):
             return None
         payload = json.loads(task["payload"] or "{}") if task else {"finish_reason": "form", "standalone": True}
         steps = payload.setdefault("steps", {})
-        before = steps.get(report.step, {}).get("issues", [])
+        had_issues = any(s["issues"] for s in steps.values())
+        steps.pop("draft", None)  # The live form supersedes the draft snapshot.
         if report.issues:
             if report.step not in steps and len(steps) >= 50:
                 raise ValueError("Too many steps")
@@ -72,5 +73,5 @@ def update(report: Report):
             item = c.execute("INSERT INTO inbox(kind,job_id,title,body,payload,created_at) "
                              "VALUES('manual_step',?,?,?,?,?)", (report.job_id, "Finish application",
                              "Review the remaining fields on the site.", json.dumps(payload), db.now())).lastrowid
-        return dict(item=item, company=job["company"], title=job["title"], before=before,
+        return dict(item=item, company=job["company"], title=job["title"], alert=not had_issues and bool(report.issues),
                     count=sum(len(s["issues"]) for s in steps.values()))

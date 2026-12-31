@@ -129,3 +129,15 @@ def test_assistance_rejects_answer_data(isolated):
     data["issues"][0]["value"] = "private"
     with pytest.raises(ValueError):
         Report(**data)
+
+
+def test_one_private_alert_per_open_checklist(isolated, monkeypatch):
+    from app import main
+    send = MagicMock()
+    monkeypatch.setattr(notify, "send", send)
+    r = report(isolated)
+    first = main.report_assistance(r)
+    assert main.report_assistance(r) == first
+    send.assert_called_once()
+    assert send.call_args.args[2] == {"tab": "inbox", "job_id": "x", "item_id": str(first["item"])}
+    assert "Transcript" not in str(send.call_args)

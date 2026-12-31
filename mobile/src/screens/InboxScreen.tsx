@@ -1,4 +1,4 @@
-import { browserTarget, category, findTask, label, reason, type Target } from '../actions';
+import { checklist, issueAction, browserTarget, category, findTask, label, reason, type Target } from '../actions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { api, fileUrl, InboxItem } from '../api';
@@ -137,6 +137,27 @@ export default function InboxScreen({ onCount, onOpenDraft, onBrowse, refresh, t
   );
 }
 
+function Checklist({ item }: { item: InboxItem }) {
+  const [open, setOpen] = useState(false);
+  const { issues, total, complete } = checklist(item);
+  if (!issues.length) return null;
+  return (
+    <View style={{ gap: 5 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}>
+        <Text style={[s.body, { color: c.warn }]}>
+          {total > 0 ? complete + '/' + total + ' checked fields complete | ' : ''}
+          {issues.length} to review {open ? '(hide)' : '(show)'}
+        </Text>
+      </Pressable>
+      {open && issues.map((issue, index) => (
+        <Text key={index} style={s.body}>
+          {issue.group ? 'Page group ' + issue.group + ' | ' : ''}{issueAction[issue.kind] ?? 'Review'} - {issue.label}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
   item: InboxItem;
   onDone: (id: number, action: string, answer?: string) => void;
@@ -171,6 +192,7 @@ function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
           {more}
         </View>
         <Text style={s.title}>{item.company} / {item.job_title}</Text>
+        <Checklist item={item} />
         <Text style={s.body}>{reason(item) === 'captcha' ? 'Tap Fill, check your answers and complete the CAPTCHA on the site.' : item.body}</Text>
         <View style={s.row}>
           <Pressable style={s.ghost} onPress={() => onOpenDraft(item.job_id)}>
@@ -192,6 +214,7 @@ function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
           {more}
         </View>
         <Text style={s.title}>{item.job_title || item.body}</Text>
+        <Checklist item={item} />
         <Badges swipe={item.swipe} priority={item.priority} score={item.score} pref={item.pref_rank} people={item.people} />
         {item.title.startsWith('Fix') && <Text style={[s.body, { color: c.warn }]}>{item.body}</Text>}
         <Text style={s.cta}>Review, edit and approve ›</Text>
@@ -237,6 +260,7 @@ function Card({ item, onDone, onOpenDraft, onBrowse, onMenu }: {
 
       {item.kind === 'manual_step' && (
         <>
+          <Checklist item={item} />
           <Text style={s.body}>{item.body}</Text>
           <View style={s.row}>
             <Pressable style={s.ghost} onPress={() => Linking.openURL(fileUrl(`/applications/${encodeURIComponent(item.job_id)}/resume`))}>

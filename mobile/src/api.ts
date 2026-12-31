@@ -14,6 +14,9 @@ export type Job = {
   source: string;
 };
 
+export type FieldIssue = { kind: string; label: string };
+export type StepReport = { total: number; complete: number; issues: FieldIssue[] };
+
 export type InboxItem = {
   id: number;
   kind: 'question' | 'review_draft' | 'manual_step' | 'followup';
@@ -22,7 +25,7 @@ export type InboxItem = {
   title: string;
   body: string;
   options: string[];
-  payload: Record<string, string>;
+  payload: { finish_reason?: string; destination?: string; url?: string; steps?: Record<string, StepReport> };
   company?: string;
   job_title?: string;
   url?: string;
@@ -229,6 +232,8 @@ export const api = {
     call<{ applied_today: number; target: number }>(`/jobs/${encodeURIComponent(id)}/swipe`, body({ direction })),
   flag: (id: string, reason: FlagReason, comment = '') =>
     call(`/jobs/${encodeURIComponent(id)}/flag`, body({ reason, comment })),
+  assistance: (job_id: string, step: string, report: StepReport) =>
+    call<{ item: number | null }>('/assistance', body({ job_id, step, ...report })),
   inbox: () => call<InboxItem[]>('/inbox'),
   resolve: (id: number, action: string, answer = '') => call(`/inbox/${id}`, body({ action, answer })),
   draft: (jobId: string) => call<Draft>(`/applications/${encodeURIComponent(jobId)}/draft`),
